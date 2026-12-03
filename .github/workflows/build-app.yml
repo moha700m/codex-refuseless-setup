@@ -10,6 +10,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   windows:
@@ -210,6 +212,18 @@ jobs:
             Start-Sleep 1
           }
           Get-ChildItem shots
+
+      - name: SHA-256 checksum
+        shell: powershell
+        run: |
+          $h = (Get-FileHash dist\agentsii-Codex-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          "$h  agentsii-Codex-Setup.exe" | Set-Content -NoNewline dist\SHA256SUMS.txt
+          Get-Content dist\SHA256SUMS.txt
+
+      - name: Build provenance attestation (free for public repos)
+        uses: actions/attest@v4
+        with:
+          subject-path: dist/agentsii-Codex-Setup.exe
 
       - uses: actions/upload-artifact@v4
         if: always()
