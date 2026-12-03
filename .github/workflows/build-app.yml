@@ -84,6 +84,19 @@ jobs:
           Get-Content "$h\ev-clean.jsonl" | Select-Object -Last 3
           if (Test-Path $env:CODEX_HOME) { throw '.codex still exists after cleanup' } else { 'cleanup removed .codex: OK' }
 
+      - name: Worker diagnostics
+        if: always()
+        shell: powershell
+        run: |
+          $h = Join-Path $env:RUNNER_TEMP 'home1'
+          Get-ChildItem $h -Recurse -Force -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
+          Get-ChildItem ([IO.Path]::GetTempPath()) -Filter 'agentsii*' -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
+          foreach ($f in Get-ChildItem $h -Filter 'ev-*.jsonl' -ErrorAction SilentlyContinue) { "===== $($f.Name)"; Get-Content $f.FullName }
+          if (Test-Path "$env:RUNNER_TEMP\mock.log") { "===== mock.log"; Get-Content "$env:RUNNER_TEMP\mock.log" }
+          "===== processes"; Get-Process | Where-Object { $_.ProcessName -match 'agentsii|codex|node|npm' } | Select-Object Id, ProcessName, MainWindowTitle | Format-Table -AutoSize | Out-String -Width 300
+          New-Item -ItemType Directory -Force diag | Out-Null
+          Copy-Item "$h\ev-*.jsonl" diag -ErrorAction SilentlyContinue
+
       - name: GUI launch + screenshots
         if: always()
         shell: powershell
@@ -140,8 +153,10 @@ jobs:
           Get-ChildItem shots
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: agentsii-Codex-Setup-windows
           path: |
             dist/agentsii-Codex-Setup.exe
             shots/*.png
+            diag/*
