@@ -1,0 +1,105 @@
+name: Build agentsii Codex Setup app
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'app/**'
+      - 'tests/**'
+      - '.github/workflows/build-app.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build exe with ps2exe
+        shell: powershell
+        run: |
+          Set-PSRepository PSGallery -InstallationPolicy Trusted
+          Install-Module ps2exe -Scope CurrentUser -Force
+          Import-Module ps2exe
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Invoke-ps2exe -inputFile app\agentsii-codex-setup.ps1 -outputFile dist\agentsii-Codex-Setup.exe `
+            -noConsole -STA -x64 -DPIAware -iconFile app\agentsii.ico `
+            -title 'agentsii Codex Setup' -product 'agentsii Codex Setup' -company 'agentsii' `
+            -copyright '(c) 2026 agentsii. All rights reserved.' -version '2.0.0.0'
+          Get-Item dist\agentsii-Codex-Setup.exe | Select-Object Name, Length
+
+      - name: Start mock Refuseless server
+        shell: powershell
+        run: |
+          $env:MOCK_KEY = 'sk-test-123'
+          Start-Process python -ArgumentList 'tests\mock_server.py 18080' -WindowStyle Hidden
+          Start-Sleep 3
+
+      - name: Headless worker test (fetch + setup + cleanup) against mock
+        shell: powershell
+        run: |
+          $h = Join-Path $env:RUNNER_TEMP 'home1'
+          New-Item -ItemType Directory -Force $h | Out-Null
+          $env:USERPROFILE = $h; $env:HOME = $h
+          $env:CODEX_HOME = Join-Path $h '.codex'
+          $env:MOHA_BASE_URL = 'http://127.0.0.1:18080/v1'
+          $exe = (Resolve-Path dist\agentsii-Codex-Setup.exe).Path
+
+          $env:MOHA_SETUP_KEY = 'sk-test-123'
+          $p = Start-Process $exe -ArgumentList "--worker fetch --events `"$h\ev-fetch.jsonl`"" -PassThru -Wait
+          "fetch exit: $($p.ExitCode)"
+          Get-Content "$h\ev-fetch.jsonl"
+
+          '{"models":["glm-5.3-abliterated","deepseek-v4.1-flash-fast","minimax-m3.1-flash"],"ctx":{}}' | Set-Content -Encoding ascii "$h\models.json"
+          $env:AGENTSII_MODEL = 'deepseek-v4.1-flash-fast'
+          $p = Start-Process $exe -ArgumentList "--worker setup --events `"$h\ev-setup.jsonl`" --models `"$h\models.json`"" -PassThru -Wait
+          "setup exit: $($p.ExitCode)"
+          Get-Content "$h\ev-setup.jsonl" | Where-Object { $_ -notmatch '"level":"dim"' }
+          "---- config.toml"
+          Get-Content "$env:CODEX_HOME\config.toml"
+          "---- profiles"
+          Get-ChildItem $env:CODEX_HOME -Filter *.config.toml | Select-Object -ExpandProperty Name
+
+          $leaks = (Select-String -Path "$h\ev-*.jsonl" -Pattern 'sk-test-123' -SimpleMatch | Measure-Object).Count
+          "key occurrences in event logs (must be 0): $leaks"
+          if ($leaks -ne 0) { throw 'key leaked' }
+          $cfg = Get-Content "$env:CODEX_HOME\config.toml" -Raw
+          if ($cfg -notmatch 'model = "deepseek-v4.1-flash-fast"') { throw 'chosen model not written' }
+          if ($cfg -notmatch 'wire_api = "responses"') { throw 'wire_api missing' }
+          if ($cfg -match 'sk-test-123') { throw 'key in config' }
+
+          $p = Start-Process $exe -ArgumentList "--worker cleanup --events `"$h\ev-clean.jsonl`"" -PassThru -Wait
+          "cleanup exit: $($p.ExitCode)"
+          Get-Content "$h\ev-clean.jsonl" | Select-Object -Last 3
+          if (Test-Path $env:CODEX_HOME) { throw '.codex still exists after cleanup' } else { 'cleanup removed .codex: OK' }
+
+      - name: GUI launch + screenshots
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $exe = (Resolve-Path dist\agentsii-Codex-Setup.exe).Path
+          New-Item -ItemType Directory -Force shots | Out-Null
+          foreach ($page in 'key','models','progress','done','cleanup') {
+            $env:AGENTSII_SCREENSHOT_PAGE = $page
+            if ($page -eq 'key') { Remove-Item Env:\AGENTSII_SCREENSHOT_PAGE -ErrorAction SilentlyContinue }
+            $p = Start-Process $exe -PassThru
+            Start-Sleep 7
+            if ($p.HasExited) { throw "GUI exited early on page $page (code $($p.ExitCode))" }
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("$PWD\shots\app-$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
+            Stop-Process -Id $p.Id -Force
+            Start-Sleep 1
+          }
+          Get-ChildItem shots
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agentsii-Codex-Setup-windows
+          path: |
+            dist/agentsii-Codex-Setup.exe
+            shots/*.png
