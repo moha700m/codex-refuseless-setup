@@ -299,9 +299,9 @@ function Stop-Tree($proc) {
   } catch {}
 }
 
-function ConvertTo-CmdLine($exe, $args) {
+function ConvertTo-CmdLine($exe, $arguments) {
   $q = @()
-  foreach ($a in (@($exe) + @($args))) {
+  foreach ($a in (@($exe) + @($arguments))) {
     if ($null -eq $a) { continue }
     if ($a -match '[\s"]') { $q += ('"' + ($a -replace '"', '""') + '"') } else { $q += $a }
   }
