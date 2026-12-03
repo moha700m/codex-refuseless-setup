@@ -8,6 +8,7 @@ using System.Text;
 using System.Threading;
 using System.Windows;
 using Path = System.IO.Path;
+using System.Windows.Shapes;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Markup;
