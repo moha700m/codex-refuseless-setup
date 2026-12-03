@@ -49,7 +49,7 @@ jobs:
           $env:MOHA_BASE_URL = 'http://127.0.0.1:18080/v1'
           $exe = (Resolve-Path dist\agentsii-Codex-Setup.exe).Path
           $env:AGENTSII_NPM_TIMEOUT = '240'
-          "node: $(node --version)  npm: $(npm --version)  codex: $(codex --version 2>$null)"
+          "node: $(node --version)  npm: $(npm --version)"
           function Run-Worker($argStr, $timeoutSec) {
             $p = Start-Process $exe -ArgumentList $argStr -PassThru
             if (-not $p.WaitForExit($timeoutSec * 1000)) { Stop-Process -Id $p.Id -Force; throw "worker timed out: $argStr" }
@@ -121,7 +121,9 @@ jobs:
               $w = $r.R - $r.L; $hh = $r.B - $r.T
               "window rect: $($r.L),$($r.T) ${w}x$hh"
               if ($w -gt 50 -and $hh -gt 50) {
-                $crop = $full.Clone((New-Object System.Drawing.Rectangle $r.L, $r.T, $w, $hh), $full.PixelFormat)
+                $x0 = [Math]::Max(0, $r.L); $y0 = [Math]::Max(0, $r.T)
+                $cw = [Math]::Min($r.R, $full.Width) - $x0; $ch = [Math]::Min($r.B, $full.Height) - $y0
+                $crop = $full.Clone((New-Object System.Drawing.Rectangle $x0, $y0, $cw, $ch), $full.PixelFormat)
                 $crop.Save("$PWD\shots\app-$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
                 # PrintWindow render (works even if covered)
                 $pw = New-Object System.Drawing.Bitmap $w, $hh

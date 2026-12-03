@@ -1685,6 +1685,8 @@ $win.Add_Closing({
 })
 
 if ($env:AGENTSII_SCREENSHOT_PAGE) {
+  $win.Topmost = $true
+  $win.WindowStartupLocation = 'Manual'; $win.Left = 40; $win.Top = 10
   # demo content for screenshots (no real key)
   switch ($env:AGENTSII_SCREENSHOT_PAGE) {
     'models' {
