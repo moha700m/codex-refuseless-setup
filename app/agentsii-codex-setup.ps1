@@ -324,6 +324,7 @@ function Invoke-LoggedProcess($exe, $argList, $timeoutSec, $workDir, $showOutput
     foreach ($a in @($argList)) { $q += ('"' + ($a -replace '"', '\"') + '"') }
     $argsStr = ($q -join ' ')
   }
+  Write-Trace ('run: ' + $file + ' ' + $argsStr)
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $file
   $psi.Arguments = $argsStr
@@ -360,7 +361,7 @@ function Invoke-LoggedProcess($exe, $argList, $timeoutSec, $workDir, $showOutput
     $lines = @($text -split "`r?`n" | Where-Object { $_.Trim() } | ForEach-Object { ($_ -replace '[\x00-\x08\x0b\x0c\x0e-\x1f]', '').TrimEnd() })
     # keep it readable: drop npm progress spinner noise
     $lines = @($lines | Where-Object { $_ -notmatch '^\s*$' })
-    if ($lines.Count -gt 25) { $lines = @($lines | Select-Object -Last 25) }
+    if ($lines.Count -gt 40) { $lines = @($lines | Select-Object -First 20) + @('   ...') + @($lines | Select-Object -Last 20) }
     foreach ($l in $lines) { Write-Log 'dim' ('   ' + $l) }
   }
   return $code
@@ -389,6 +390,7 @@ function Invoke-NpmCodexInstall($npmCmd, $prefix) {
   $a = @()
   if ($prefix) { $a += '--prefix'; $a += $prefix }
   $a += @('install', '-g', '@openai/codex@latest', '--no-fund', '--no-audit', '--prefer-online', '--foreground-scripts', '--loglevel', 'http')
+  Write-Log 'dim' ('   > ' + (ConvertTo-CmdLine $npmCmd $a))
   return (Invoke-LoggedProcess $npmCmd $a $script:NpmTimeoutSec $null $true)
 }
 
