@@ -1,4 +1,14 @@
 # agentsii Codex Setup -- engine (setup + cleanup logic, shared by the GUI and headless mode)
+
+# Startup trace (never contains the key): helps diagnose compiled-exe startup problems.
+try {
+  $traceDir = $env:TEMP; if (-not $traceDir) { $traceDir = [IO.Path]::GetTempPath() }
+  $script:TraceFile = Join-Path $traceDir 'agentsii-startup-trace.log'
+  $cl = ''
+  try { $cl = [Environment]::CommandLine } catch {}
+  [IO.File]::AppendAllText($script:TraceFile, ((Get-Date -Format 'HH:mm:ss') + ' pid=' + $PID + ' cmdline=[' + $cl + '] args=[' + (@($args) -join ' ') + '] workerenv=[' + $env:AGENTSII_WORKER + '] ps=' + $PSVersionTable.PSVersion + "`r`n"))
+} catch {}
+function Write-Trace($m) { try { if ($script:TraceFile) { [IO.File]::AppendAllText($script:TraceFile, ((Get-Date -Format 'HH:mm:ss') + ' ' + $m + "`r`n")) } } catch {} }
 # Ported from codex-refuseless-setup v1.0.1. The API key is passed only in memory / process env and is never written to the log.
 
 $script:AppVersion = '2.0.0'
@@ -912,6 +922,10 @@ function Start-Worker($mode, $key, $model, $modelsFile, $eventsFile) {
   $psi.UseShellExecute = $false
   $psi.CreateNoWindow = $true
   $psi.EnvironmentVariables['MOHA_SETUP_KEY'] = [string]$key
+  # second channel for worker mode, in case a compiled exe does not pass arguments
+  $psi.EnvironmentVariables['AGENTSII_WORKER'] = [string]$mode
+  $psi.EnvironmentVariables['AGENTSII_EVENTS'] = [string]$eventsFile
+  if ($modelsFile) { $psi.EnvironmentVariables['AGENTSII_MODELS_FILE'] = [string]$modelsFile }
   if ($model) { $psi.EnvironmentVariables['AGENTSII_MODEL'] = [string]$model }
   return [System.Diagnostics.Process]::Start($psi)
 }
@@ -931,11 +945,19 @@ function Add-Event($file, $obj) {
   }
 }
 
+trap { Write-Trace ('UNHANDLED: ' + $_.Exception.GetType().FullName + ': ' + $_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber); break }
+
 # ---------------- worker ----------------
-if ($script:CliArgs -contains '--worker') {
+Write-Trace ('cliargs=[' + ($script:CliArgs -join ' ') + ']')
+if (($script:CliArgs -contains '--worker') -or $env:AGENTSII_WORKER) {
+  Write-Trace 'entering worker mode'
   $mode = Get-ArgValue '--worker'
   $events = Get-ArgValue '--events'
   $modelsFile = Get-ArgValue '--models'
+  if (-not $mode) { $mode = $env:AGENTSII_WORKER }
+  if (-not $events) { $events = $env:AGENTSII_EVENTS }
+  if (-not $modelsFile) { $modelsFile = $env:AGENTSII_MODELS_FILE }
+  foreach ($v in 'AGENTSII_WORKER', 'AGENTSII_EVENTS', 'AGENTSII_MODELS_FILE') { Remove-Item ('Env:\' + $v) -ErrorAction SilentlyContinue }
   $key = $env:MOHA_SETUP_KEY
   Add-Event $events @{ t = 'log'; level = 'dim'; msg = ('worker started: ' + $mode) }
   Remove-Item Env:\MOHA_SETUP_KEY -ErrorAction SilentlyContinue
@@ -1711,5 +1733,25 @@ if ($env:AGENTSII_SCREENSHOT_PAGE) {
     'cleanup' { $ui.Overlay.Visibility = 'Visible' }
   }
 }
+
+# Fit on small screens (e.g. 1366x768 laptops): shrink the window to the work area
+# and scale the content down proportionally so nothing is cut off.
+try {
+  $wa = [Windows.SystemParameters]::WorkArea
+  $maxH = $wa.Height - 16
+  $maxW = $wa.Width - 16
+  if ($win.Height -gt $maxH -or $win.Width -gt $maxW) {
+    $scale = [Math]::Min($maxH / $win.Height, $maxW / $win.Width)
+    if ($scale -lt 1 -and $scale -gt 0.5) {
+      $root = $win.Content
+      if ($root) { $root.LayoutTransform = New-Object Windows.Media.ScaleTransform($scale, $scale) }
+      $win.Height = [Math]::Floor($win.Height * $scale)
+      $win.Width = [Math]::Floor($win.Width * $scale)
+    }
+  }
+  if ($win.WindowStartupLocation -eq 'Manual') {
+    if ($win.Top + $win.Height -gt $wa.Bottom) { $win.Top = [Math]::Max($wa.Top, $wa.Bottom - $win.Height) }
+  }
+} catch {}
 
 [void]$win.ShowDialog()
