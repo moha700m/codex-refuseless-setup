@@ -9,12 +9,12 @@ mkdir -p "$HOME/.codex/sessions"; echo junk > "$HOME/.codex/config.toml"; echo '
 export MOHA_API_KEY=zzz OPENAI_BASE_URL=https://api.refuseless.com/v1 OPENAI_API_KEY=zzz
 npm i -g @openai/codex --no-fund --no-audit --loglevel=error >/dev/null 2>&1
 echo "== cleanup n"; echo n | $PS -NoLogo -NoProfile -File $PKG/cleanup.ps1 2>&1 | tail -1; test -d $HOME/.codex && echo "PASS kept on n"
-echo "== cleanup y"; echo y | $PS -NoLogo -NoProfile -File $PKG/cleanup.ps1 2>&1 | sed -n '/١)/,$p'
+echo "== cleanup y"; echo y | $PS -NoLogo -NoProfile -File $PKG/cleanup.ps1 2>&1 | sed -n '/1)/,$p'
 hash -r; test -d $HOME/.codex && echo FAIL-dir || echo "PASS dir removed"; command -v codex >/dev/null && echo FAIL-codex || echo "PASS codex removed"
 unset MOHA_API_KEY OPENAI_BASE_URL OPENAI_API_KEY
 echo "== setup (bad key then good)"; : > /tmp/mock_requests.log
 printf 'bad-key-xxxx\nsk-test-123\n' | MOHA_BASE_URL=http://127.0.0.1:18080/v1 $PS -NoLogo -NoProfile -File $PKG/setup.ps1 > /tmp/ps_out.txt 2>&1; echo "setup exit=$?"
-grep -v '^npm' /tmp/ps_out.txt | sed -n '/١)/,$p'
+grep -v '^npm' /tmp/ps_out.txt | sed -n '/1)/,$p'
 echo "key leaks: $(grep -c sk-test-123 /tmp/ps_out.txt)"
 python3 -c "
 import json,tomllib

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# أداة تركيب Codex على Refuseless (مزوّد moha) — ماك ولينكس
-# تحط المفتاح بس، والباقي كله تلقائي.
+# Set up Codex on Refuseless (provider moha) -- macOS and Linux
+# You only paste the API key; everything else is automatic.
 set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -15,17 +15,17 @@ if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
 else
   G=""; R=""; Y=""; C=""; B=""; X=""
 fi
-ok()   { printf '%s✅ %s%s\n' "$G" "$1" "$X"; }
-warn() { printf '%s⚠️  %s%s\n' "$Y" "$1" "$X"; }
-fail() { printf '%s❌ %s%s\n' "$R" "$1" "$X"; }
+ok()   { printf '%s[OK] %s%s\n' "$G" "$1" "$X"; }
+warn() { printf '%s[!] %s%s\n' "$Y" "$1" "$X"; }
+fail() { printf '%s[ERROR] %s%s\n' "$R" "$1" "$X"; }
 step() { printf '\n%s%s%s\n' "$B$C" "$1" "$X"; }
 finish() {
   echo
-  if [ -t 0 ] && [ -z "${MOHA_NO_PAUSE:-}" ]; then read -r -p "اضغط Enter عشان تقفل..." _ || true; fi
+  if [ -t 0 ] && [ -z "${MOHA_NO_PAUSE:-}" ]; then read -r -p "Press Enter to close..." _ || true; fi
   exit "${1:-0}"
 }
 
-# يضيف سطر PATH لملفات الشل (مرة وحدة، داخل بلوك خاص فينا)
+# Add a PATH line to shell profiles once, inside our marked block
 add_path_to_profiles() {
   local dir="$1" f
   for f in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.profile"; do
@@ -64,8 +64,8 @@ install_node_tarball() {
 ensure_node() {
   local m
   m="$(node_major)"
-  if [ -n "$m" ] && [ "$m" -ge "$NODE_MIN" ] 2>/dev/null; then ok "Node.js موجود ($(node -v))"; return 0; fi
-  if [ -n "$m" ]; then warn "Node.js قديم ($(node -v))، بركّب نسخة أحدث..."; else warn "Node.js مو موجود، بركّبه الحين..."; fi
+  if [ -n "$m" ] && [ "$m" -ge "$NODE_MIN" ] 2>/dev/null; then ok "Node.js is already installed ($(node -v))"; return 0; fi
+  if [ -n "$m" ]; then warn "Node.js is too old ($(node -v)). Installing a newer version..."; else warn "Node.js is not installed. Installing it now..."; fi
   if command -v brew >/dev/null 2>&1; then
     brew install node || brew upgrade node || true
     hash -r
@@ -76,72 +76,113 @@ ensure_node() {
     hash -r
   fi
   m="$(node_major)"
-  if [ -n "$m" ] && [ "$m" -ge "$NODE_MIN" ] 2>/dev/null; then ok "تركّب Node.js ($(node -v))"; return 0; fi
-  fail "ما قدرت أركّب Node.js. ركّبه يدوي من https://nodejs.org (نسخة LTS) وشغّل الأداة مرة ثانية."
+  if [ -n "$m" ] && [ "$m" -ge "$NODE_MIN" ] 2>/dev/null; then ok "Installed Node.js ($(node -v))"; return 0; fi
+  fail "Could not install Node.js. Install the LTS version from https://nodejs.org and run this tool again."
   return 1
 }
 
+
+# Run a command with a timeout (macOS has no timeout command). 124 = timed out.
+run_with_timeout() {
+  local secs="$1"; shift
+  "$@" & local pid=$!
+  ( sleep "$secs"; kill "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null; ) & local w=$!
+  wait "$pid"; local rc=$?
+  kill "$w" 2>/dev/null; wait "$w" 2>/dev/null
+  # 143/137 = killed by timeout
+  if [ "$rc" -eq 143 ] || [ "$rc" -eq 137 ] || [ "$rc" -eq 15 ]; then return 124; fi
+  return $rc
+}
+
+# Run npm with visible progress, stdin from /dev/null (no hidden prompts), and a 6-minute timeout.
+npm_install_codex() {
+  local prefix="${1:-}" extra=()
+  if [ -n "$prefix" ]; then extra=(--prefix "$prefix"); fi
+  echo "This can take 1-3 minutes, please wait..."
+  CI=1 npm_config_yes=true npm_config_fund=false npm_config_audit=false \
+    npm_config_update_notifier=false npm_config_progress=true \
+    run_with_timeout 360 npm "${extra[@]}" install -g @openai/codex@latest \
+      --no-fund --no-audit --prefer-online --foreground-scripts --loglevel http </dev/null
+}
+
+npm_prefix_writable() {
+  local p
+  p="$(npm prefix -g 2>/dev/null || true)"
+  [ -n "$p" ] || return 1
+  mkdir -p "$p" 2>/dev/null || return 1
+  touch "$p/.moha-write-test" 2>/dev/null || return 1
+  rm -f "$p/.moha-write-test"
+  return 0
+}
+
 npm_global_install() {
-  # يحاول عادي، ولو ما عنده صلاحية يحوّل مجلد npm لمجلد المستخدم (بدون sudo)
-  if npm install -g @openai/codex@latest --no-fund --no-audit --loglevel=error; then return 0; fi
-  warn "ما فيه صلاحية للمجلد العام، بركّبه داخل مجلدك بدون sudo..."
-  mkdir -p "$HOME/.npm-global"
-  npm config set prefix "$HOME/.npm-global"
-  add_path_to_profiles "$HOME/.npm-global/bin"
-  npm install -g @openai/codex@latest --no-fund --no-audit --loglevel=error
+  local userpfx="$HOME/.npm-global" rc=1 try
+  export CI=1
+  if npm_prefix_writable; then
+    for try in 1 2; do
+      [ "$try" -eq 2 ] && warn "The install took too long or failed. Retrying..."
+      npm_install_codex
+      rc=$?
+      if [ "$rc" -eq 0 ]; then return 0; fi
+      if [ "$rc" -eq 124 ]; then fail "npm install timed out after 6 minutes (no response)."; fi
+    done
+  else
+    warn "The default npm folder is not writable. Installing into your user folder without sudo..."
+  fi
+  mkdir -p "$userpfx"
+  npm config set prefix "$userpfx"
+  add_path_to_profiles "$userpfx/bin"
+  for try in 1 2; do
+    [ "$try" -eq 2 ] && warn "The install took too long or failed. Retrying..."
+    npm_install_codex "$userpfx"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then return 0; fi
+    if [ "$rc" -eq 124 ]; then fail "npm install timed out after 6 minutes (no response)."; fi
+  done
+  return 1
 }
 
 ensure_codex() {
   local p
   p="$(command -v codex 2>/dev/null || true)"
   if [ -n "$p" ] && command -v brew >/dev/null 2>&1 && case "$p" in "$(brew --prefix 2>/dev/null)"/*) true ;; *) false ;; esac; then
-    step "أحدّث Codex (من Homebrew)..."
+    step "Updating Codex (Homebrew)..."
     brew upgrade codex >/dev/null 2>&1 || brew upgrade --cask codex >/dev/null 2>&1 || true
   else
-    if [ -n "$p" ]; then step "أحدّث Codex لآخر نسخة..."; else step "أركّب Codex CLI..."; fi
-    npm_global_install || { fail "ما قدرت أركّب Codex عن طريق npm. شيك على النت وجرب مرة ثانية."; return 1; }
+    if [ -n "$p" ]; then step "Updating Codex to the latest version..."; else step "Installing Codex CLI..."; fi
+    npm_global_install || { fail "Could not install Codex with npm. Check your internet and try again."; return 1; }
   fi
   hash -r
   if ! command -v codex >/dev/null 2>&1; then
     local np; np="$(npm prefix -g 2>/dev/null)/bin"
     [ -x "$np/codex" ] && add_path_to_profiles "$np"
   fi
-  if command -v codex >/dev/null 2>&1; then ok "Codex جاهز ($(codex --version 2>/dev/null | head -n1))"; return 0; fi
-  fail "Codex تركّب بس ما لقيته بالـ PATH. سكّر الترمنال وافتحه من جديد وشغّل الأداة مرة ثانية."
+  hash -r
+  if command -v codex >/dev/null 2>&1 && codex --version >/dev/null 2>&1; then ok "Codex is ready ($(codex --version 2>/dev/null | head -n1))"; return 0; fi
+  fail "Could not install Codex, or codex --version failed. Close this terminal, open a new one, and run the tool again."
   return 1
 }
 
-# تشغيل أمر مع حد وقت (ماك ما فيه timeout)
-run_with_timeout() {
-  local secs="$1"; shift
-  "$@" & local pid=$!
-  ( sleep "$secs"; kill "$pid" 2>/dev/null ) & local w=$!
-  wait "$pid"; local rc=$?
-  kill "$w" 2>/dev/null; wait "$w" 2>/dev/null
-  return $rc
-}
-
-# ================= البداية =================
 clear 2>/dev/null || true
 printf '%s' "$B"
 echo "=============================================="
-echo "   تركيب Codex على Refuseless  (مزوّد moha)"
+echo "   Codex + Refuseless setup  (provider moha)"
 echo "=============================================="
 printf '%s' "$X"
-echo "بتحط مفتاحك بس، والباقي كله أسويه أنا."
+echo "Paste your API key. I will do the rest."
 
-if [ ! -f "$CORE" ]; then fail "الملف moha-core.js ناقص. فك الضغط عن الملف كامل وشغّل من جديد."; finish 1; fi
+if [ ! -f "$CORE" ]; then fail "moha-core.js is missing. Extract the full ZIP and run again."; finish 1; fi
 
 if [ -z "${MOHA_SKIP_PREREQS:-}" ]; then
-  step "١) أشيك على البرامج اللازمة..."
+  step "1) Checking required programs..."
   ensure_node || finish 1
   ensure_codex || finish 1
 else
-  warn "(وضع تجربة: تخطيت تركيب البرامج)"
+  warn "(test mode: skipped installing programs)"
 fi
 
-step "٢) حط مفتاح Refuseless"
-echo "الصق المفتاح واضغط Enter (ما بيبان وأنت تكتبه، وهذا طبيعي):"
+step "2) Enter your Refuseless API key"
+echo "Paste the key and press Enter (it will not be shown as you type, that is normal):"
 tries=0
 while :; do
   tries=$((tries + 1))
@@ -150,47 +191,47 @@ while :; do
   echo
   KEY="$(printf '%s' "$KEY" | tr -d '\r\n\t ')"
   if [ -z "$KEY" ]; then
-    if [ "$tries" -ge 3 ]; then fail "ما حطيت مفتاح."; finish 1; fi
-    warn "ما وصلني شي، الصق المفتاح مرة ثانية:"; continue
+    if [ "$tries" -ge 3 ]; then fail "No API key was entered."; finish 1; fi
+    warn "Nothing was received. Paste the key again:"; continue
   fi
-  step "٣) أضبط Codex وأجيب النماذج وأجرب الاتصال..."
+  step "3) Configuring Codex, fetching models, and testing the connection..."
   MOHA_SETUP_KEY="$KEY" node "$CORE"
   rc=$?
   KEY=""
   if [ "$rc" -eq 3 ] && [ "$tries" -lt 3 ]; then
-    warn "الصق المفتاح الصحيح مرة ثانية:"; continue
+    warn "Paste the correct key again:"; continue
   fi
   break
 done
 unset KEY
 if [ "$rc" -ne 0 ] && [ "$rc" -ne 5 ]; then finish 1; fi
 
-step "٤) أجرب Codex نفسه على نموذجك..."
+step "4) Testing Codex itself on your model..."
 TESTDIR="$(mktemp -d)"
 OUT="$TESTDIR/out.txt"
 ( cd "$TESTDIR" && run_with_timeout 150 codex exec --skip-git-repo-check --ephemeral -s read-only "Reply with exactly: OK" </dev/null >"$OUT" 2>&1 )
 crc=$?
 if [ "$crc" -eq 0 ]; then
-  ok "Codex اشتغل على Refuseless بنجاح 🎉"
+  ok "Codex is working on Refuseless."
 else
-  fail "Codex ما قدر يرد. هذي آخر سطور الخطأ:"
+  fail "Codex could not reply. Last error lines:"
   tail -n 8 "$OUT" | sed -E 's/(sk|rl|key)[-_][A-Za-z0-9_-]{8,}/***/g'
-  [ "$rc" -eq 5 ] || warn "الإعدادات انحفظت. لو المشكلة من النت أو الرصيد، حلها وشغّل الأداة مرة ثانية."
+  [ "$rc" -eq 5 ] || warn "Settings were saved. If this is a network or balance issue, fix it and run the tool again."
 fi
 rm -rf "$TESTDIR"
 
-step "✨ خلاص! طريقة الاستخدام:"
-echo "• افتح ترمنال جديد واكتب:  codex"
-echo "• تبي نموذج معيّن:          codex -m اسم-النموذج"
-echo "• أو بالبروفايل:            codex -p اسم-البروفايل"
-echo "• داخل Codex تقدر تغيّر النموذج بـ  /model"
-echo "• تطبيق Codex للكمبيوتر يقرا نفس الإعدادات، بس سكّره وافتحه من جديد."
+step "Done. How to use it:"
+echo "- Open a new terminal and type:  codex"
+echo "- A specific model:              codex -m model-name"
+echo "- Or by profile:                 codex -p profile-name"
+echo "- Inside Codex, switch models with  /model"
+echo "- The Codex desktop app reads the same settings. Close it and open it again."
 echo
-echo "النماذج اللي أضفتها (النموذج ← البروفايل):"
+echo "Models added (model -> profile):"
 node -e '
 const r=require(process.argv[1]);
-for (const m of r.models) console.log("  " + (m.s===r.default_model?"⭐ ":"   ") + m.s + "   ←   codex -p " + m.p);
+for (const m of r.models) console.log("  " + (m.s===r.default_model?"* ":"  ") + m.s + "   ->   codex -p " + m.p);
 ' "$CODEX_DIR/moha-setup-result.json" 2>/dev/null || true
 echo
-echo "للحذف وإرجاع كل شي: شغّل أداة التنظيف (1-Cleanup)."
+echo "To remove everything: run the cleanup tool (1-Cleanup)."
 if [ "$crc" -eq 0 ]; then finish 0; else finish 2; fi
