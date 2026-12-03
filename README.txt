@@ -15,6 +15,25 @@ Download: [agentsii-Codex-Setup.exe](https://github.com/moha700m/codex-refuseles
    writes the settings (overwriting any previous Codex config), saves the key and runs a real connection test.
 5. When you see You're all set, close the Codex app and open it again. Your models are in the model list.
 
+#Is it safe? How to verify your download
+
+- Open source: the full source is in this repository (app/csharp/) and the Windows app is built
+  automatically by GitHub Actions (`.github/workflows/build-app.yml`).
+- Plain build: a normal C# / WPF program compiled with Microsoft's standard compiler. Not packed,
+  not obfuscated, no PowerShell inside, no administrator rights.
+- Your key: saved only in ~/.codex/moha.key. Never written to the log or config.toml.
+- Checksum: each release includes SHA256SUMS.txt. Check your file in PowerShell:
+  Get-FileHash .\agentsii-Codex-Setup.exe -Algorithm SHA256
+- Build origin: gh attestation verify agentsii-Codex-Setup.exe --repo moha700m/codex-refuseless-setup
+
+#If Windows shows a warning
+The app is not code-signed yet, so Windows SmartScreen may say "Windows protected your PC" and
+Microsoft Edge may say the file "isn't commonly downloaded". This is a reputation check on new,
+unsigned files, not a virus detection.
+- Edge: open Downloads (Ctrl+J), click the ... next to the file, choose Keep, then Show more > Keep anyway.
+- SmartScreen: click More info, then Run anyway.
+Only do this if you downloaded the file from this repository's Releases page.
+
 #Script version (Windows .bat, Mac, Linux)
 
 Download: [codex-refuseless-setup.zip](https://github.com/moha700m/codex-refuseless-setup/releases/latest/download/codex-refuseless-setup.zip)

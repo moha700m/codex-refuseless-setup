@@ -15,6 +15,27 @@ Connects **OpenAI Codex** (the desktop app and the CLI) to **Refuseless**. You o
    writes the settings (overwriting any previous Codex config), saves the key and runs a real connection test.
 5. When you see **You're all set**, close the Codex app and open it again. Your models are in the model list.
 
+## Is it safe? How to verify your download
+
+- **Open source:** the full source is in this repository (`app/csharp/`) and the Windows app is built
+  automatically by GitHub Actions on a clean Windows machine (`.github/workflows/build-app.yml`).
+- **Plain build:** a normal C# / WPF program compiled with Microsoft's standard compiler. Not packed,
+  not obfuscated, no PowerShell inside, no administrator rights (runs as the current user).
+- **Your key:** saved only in `~/.codex/moha.key`. It is never written to the log or to `config.toml`,
+  and it is sent only to Refuseless.
+- **Checksum:** each release includes `SHA256SUMS.txt`. To check your file, run in PowerShell:
+  `Get-FileHash .\agentsii-Codex-Setup.exe -Algorithm SHA256`
+- **Build origin:** releases have a GitHub build provenance attestation. With the GitHub CLI:
+  `gh attestation verify agentsii-Codex-Setup.exe --repo moha700m/codex-refuseless-setup`
+
+### If Windows shows a warning
+The app is not code-signed yet, so Windows SmartScreen may say "Windows protected your PC" and
+Microsoft Edge may say the file "isn't commonly downloaded". This is a reputation check on new,
+unsigned files, not a virus detection.
+- Edge: open Downloads (Ctrl+J), click the **...** next to the file, choose **Keep**, then **Show more** > **Keep anyway**.
+- SmartScreen: click **More info**, then **Run anyway**.
+Only do this if you downloaded the file from this repository's Releases page.
+
 ## Script version (Windows .bat, Mac, Linux)
 
 **Download:** [codex-refuseless-setup.zip](https://github.com/moha700m/codex-refuseless-setup/releases/latest/download/codex-refuseless-setup.zip)
