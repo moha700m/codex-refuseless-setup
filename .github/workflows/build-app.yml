@@ -27,7 +27,7 @@ jobs:
           Invoke-ps2exe -inputFile app\agentsii-codex-setup.ps1 -outputFile dist\agentsii-Codex-Setup.exe `
             -noConsole -noOutput -noError -STA -x64 -DPIAware -iconFile app\agentsii.ico `
             -title 'agentsii Codex Setup' -product 'agentsii Codex Setup' -company 'agentsii' `
-            -copyright '(c) 2026 agentsii. All rights reserved.' -version '2.0.0.0'
+            -copyright '(c) 2026 agentsii. All rights reserved.' -version '2.0.1.0'
           Get-Item dist\agentsii-Codex-Setup.exe | Select-Object Name, Length
 
       - name: Start mock Refuseless server
@@ -39,7 +39,7 @@ jobs:
           Start-Sleep 3
           (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:18080/v1/models -Headers @{Authorization='Bearer sk-test-123'}).StatusCode
 
-      - name: Headless worker test (fetch + setup + cleanup) against mock
+      - name: Headless worker test (fetch + setup) against mock
         shell: powershell
         run: |
           $h = Join-Path $env:RUNNER_TEMP 'home1'
@@ -87,11 +87,12 @@ jobs:
           if ($cfg -notmatch 'model = "deepseek-v4.1-flash-fast"') { throw 'chosen model not written' }
           if ($cfg -notmatch 'wire_api = "responses"') { throw 'wire_api missing' }
           if ($cfg -match 'sk-test-123') { throw 'key in config' }
+          if ($p.ExitCode -ne 0) { throw "setup exit $($p.ExitCode)" }
+          $last = (Get-Content "$h\ev-setup.jsonl" | Where-Object { $_ -match '"t":"result"' } | Select-Object -Last 1)
+          if ($last -notmatch '"ok":true') { throw "setup result not ok: $last" }
+          if ($last -notmatch '"tested":true') { throw "setup tests did not pass: $last" }
+          'setup worker: OK'
 
-          $p = Run-Worker "--worker cleanup --events `"$h\ev-clean.jsonl`"" 420 'cleanup' "$h\ev-clean.jsonl"
-          "cleanup exit: $($p.ExitCode)"
-          Get-Content "$h\ev-clean.jsonl" | Select-Object -Last 3
-          if (Test-Path $env:CODEX_HOME) { throw '.codex still exists after cleanup' } else { 'cleanup removed .codex: OK' }
 
       - name: Worker diagnostics
         if: always()
@@ -102,9 +103,6 @@ jobs:
           Get-ChildItem ([IO.Path]::GetTempPath()) -Filter 'agentsii*' -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
           foreach ($f in Get-ChildItem $h -Filter 'ev-*.jsonl' -ErrorAction SilentlyContinue) { "===== $($f.Name)"; Get-Content $f.FullName }
           if (Test-Path "$env:RUNNER_TEMP\mock.log") { "===== mock.log"; Get-Content "$env:RUNNER_TEMP\mock.log" }
-          foreach ($tf in @("$env:TEMP\agentsii-startup-trace.log", "$env:RUNNER_TEMP\agentsii-startup-trace.log", "$h\AppData\Local\Temp\agentsii-startup-trace.log")) {
-            if (Test-Path $tf) { "===== trace $tf"; Get-Content $tf; Copy-Item $tf diag -ErrorAction SilentlyContinue }
-          }
           "===== processes"; Get-Process | Where-Object { $_.ProcessName -match 'agentsii|codex|node|npm' } | Select-Object Id, ProcessName, MainWindowTitle | Format-Table -AutoSize | Out-String -Width 300
           New-Item -ItemType Directory -Force diag | Out-Null
           Copy-Item "$h\ev-*.jsonl" diag -ErrorAction SilentlyContinue
@@ -126,7 +124,7 @@ jobs:
           '@
           $exe = (Resolve-Path dist\agentsii-Codex-Setup.exe).Path
           New-Item -ItemType Directory -Force shots | Out-Null
-          foreach ($page in 'key','models','progress','done','cleanup') {
+          foreach ($page in 'key','models','progress','done') {
             $env:AGENTSII_SCREENSHOT_PAGE = $page
             $p = Start-Process $exe -PassThru
             Start-Sleep 7

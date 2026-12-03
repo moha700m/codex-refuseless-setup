@@ -1,17 +1,7 @@
-# agentsii Codex Setup -- engine (setup + cleanup logic, shared by the GUI and headless mode)
-
-# Startup trace (never contains the key): helps diagnose compiled-exe startup problems.
-try {
-  $traceDir = $env:TEMP; if (-not $traceDir) { $traceDir = [IO.Path]::GetTempPath() }
-  $script:TraceFile = Join-Path $traceDir 'agentsii-startup-trace.log'
-  $cl = ''
-  try { $cl = [Environment]::CommandLine } catch {}
-  [IO.File]::AppendAllText($script:TraceFile, ((Get-Date -Format 'HH:mm:ss') + ' pid=' + $PID + ' cmdline=[' + $cl + '] args=[' + (@($args) -join ' ') + '] workerenv=[' + $env:AGENTSII_WORKER + '] ps=' + $PSVersionTable.PSVersion + "`r`n"))
-} catch {}
-function Write-Trace($m) { try { if ($script:TraceFile) { [IO.File]::AppendAllText($script:TraceFile, ((Get-Date -Format 'HH:mm:ss') + ' ' + $m + "`r`n")) } } catch {} }
+# agentsii Codex Setup -- engine (setup logic, shared by the GUI and headless mode)
 # Ported from codex-refuseless-setup v1.0.1. The API key is passed only in memory / process env and is never written to the log.
 
-$script:AppVersion = '2.0.0'
+$script:AppVersion = '2.0.1'
 $script:BaseUrl = 'https://api.refuseless.com/v1'
 if ($env:MOHA_BASE_URL) { $script:BaseUrl = $env:MOHA_BASE_URL.TrimEnd('/') }
 $script:ProviderId = 'moha'
@@ -324,7 +314,6 @@ function Invoke-LoggedProcess($exe, $argList, $timeoutSec, $workDir, $showOutput
     foreach ($a in @($argList)) { $q += ('"' + ($a -replace '"', '\"') + '"') }
     $argsStr = ($q -join ' ')
   }
-  Write-Trace ('run: ' + $file + ' ' + $argsStr)
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $file
   $psi.Arguments = $argsStr
@@ -886,7 +875,7 @@ function Remove-EnvVar($name, $scope, $removedList) {
     }
   } catch { Write-Log 'warn' ('Could not remove ' + $name + ' from ' + $scope + ' (admin rights may be needed)') }
 }
-# agentsii Codex Setup 2.0.0 -- entry point (GUI, or headless for tests)
+# agentsii Codex Setup 2.0.1 -- entry point (GUI, or headless for tests)
 $ErrorActionPreference = 'Continue'
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
 
@@ -947,12 +936,8 @@ function Add-Event($file, $obj) {
   }
 }
 
-trap { Write-Trace ('UNHANDLED: ' + $_.Exception.GetType().FullName + ': ' + $_.Exception.Message + ' at line ' + $_.InvocationInfo.ScriptLineNumber); break }
-
 # ---------------- worker ----------------
-Write-Trace ('cliargs=[' + ($script:CliArgs -join ' ') + ']')
 if (($script:CliArgs -contains '--worker') -or $env:AGENTSII_WORKER) {
-  Write-Trace 'entering worker mode'
   $mode = Get-ArgValue '--worker'
   $events = Get-ArgValue '--events'
   $modelsFile = Get-ArgValue '--models'
@@ -981,11 +966,6 @@ if (($script:CliArgs -contains '--worker') -or $env:AGENTSII_WORKER) {
       }
       $s = Invoke-Setup $key $model $models $ctx
       Add-Event $events @{ t = 'result'; kind = 'setup'; ok = $s.ok; tested = $s.tested; default = $s.default; models = @($s.models); message = (Protect-Text $s.message) }
-      exit 0
-    }
-    if ($mode -eq 'cleanup') {
-      $c = Invoke-Cleanup
-      Add-Event $events @{ t = 'result'; kind = 'cleanup'; ok = $c.ok; removed = @($c.removed) }
       exit 0
     }
     Add-Event $events @{ t = 'result'; kind = $mode; ok = $false; message = 'Unknown worker mode.' }
@@ -1087,22 +1067,6 @@ $xaml = @'
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#1D1D1F"/></Trigger>
               <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="#C7C7CC"/></Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-
-    <Style x:Key="DangerBtn" TargetType="Button" BasedOn="{StaticResource PrimaryBtn}">
-      <Setter Property="Background" Value="#FF3B30"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="14">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="Background" Value="#FF5147"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -1278,26 +1242,7 @@ $xaml = @'
 
     <!-- Footer -->
     <Grid Grid.Row="2" Margin="32,10,32,16">
-      <Button x:Name="BtnCleanup" Content="Clean up Codex" Style="{StaticResource LinkBtn}" HorizontalAlignment="Left" Margin="-6,0,0,0"/>
-      <TextBlock Text="&#xA9; 2026 agentsii. All rights reserved." Foreground="#A1A1A6" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-    </Grid>
-
-    <!-- Confirm overlay -->
-    <Grid x:Name="Overlay" Grid.RowSpan="3" Background="#66000000" Visibility="Collapsed">
-      <Border Background="White" CornerRadius="22" Width="380" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="26,26,26,22">
-        <StackPanel>
-          <Border Width="56" Height="56" CornerRadius="28" Background="#FFF1F0" HorizontalAlignment="Center">
-            <Path Data="M18,20 L38,20 M22,20 L23,39 L33,39 L34,20 M25,20 L25,16 L31,16 L31,20 M26,24 L26,35 M30,24 L30,35" Stroke="#FF3B30" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-          </Border>
-          <TextBlock Text="Clean up Codex?" FontSize="22" FontWeight="Bold" Foreground="#1D1D1F" HorizontalAlignment="Center" Margin="0,16,0,0"/>
-          <TextBlock Text="This removes the Codex CLI, all Codex settings, sessions and the saved key. There is no backup. Node.js stays installed." FontSize="14" Foreground="#6E6E73" TextAlignment="Center" TextWrapping="Wrap" Margin="0,8,0,0" LineHeight="20"/>
-          <Grid Margin="0,22,0,0">
-            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="10"/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <Button x:Name="BtnCancelClean" Grid.Column="0" Content="Cancel" Style="{StaticResource GhostBtn}"/>
-            <Button x:Name="BtnConfirmClean" Grid.Column="2" Content="Clean up" Style="{StaticResource DangerBtn}" Height="48"/>
-          </Grid>
-        </StackPanel>
-      </Border>
+      <TextBlock Text="&#xA9; 2026 agentsii. All rights reserved." Foreground="#A1A1A6" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
     </Grid>
   </Grid>
 </Window>
@@ -1310,8 +1255,7 @@ $ui = @{}
 foreach ($n in 'PageKey','PageModels','PageProgress','PageDone','KeyPwd','KeyTxt','BtnShow','BtnContinue','KeyError','KeyBox',
                'ModelsSub','ModelsWarn','ModelsCount','ModelList','BtnSetup','BtnBackModels',
                'ProgTitle','ProgSub','StepsPanel','LogScroll','LogText',
-               'DoneCircle','DoneTick','DoneBang','DoneTitle','DoneSub','DoneCard','DoneInfo','DoneHint','BtnDone','BtnRetry',
-               'BtnCleanup','Overlay','BtnCancelClean','BtnConfirmClean') {
+               'DoneCircle','DoneTick','DoneBang','DoneTitle','DoneSub','DoneCard','DoneInfo','DoneHint','BtnDone','BtnRetry') {
   $ui[$n] = $win.FindName($n)
 }
 
@@ -1341,7 +1285,6 @@ function Show-Page($name) {
   foreach ($p in 'PageKey','PageModels','PageProgress','PageDone') {
     if ($p -eq $name) { $ui[$p].Visibility = 'Visible' } else { $ui[$p].Visibility = 'Collapsed' }
   }
-  if ($name -eq 'PageProgress') { $ui.BtnCleanup.IsEnabled = $false } else { $ui.BtnCleanup.IsEnabled = $true }
 }
 
 function Get-KeyFromUi {
@@ -1581,7 +1524,6 @@ function Show-Done($kind, $ok, $title, $sub, $rows) {
     $ui.BtnRetry.Visibility = 'Visible'
     $ui.DoneHint.Visibility = 'Collapsed'
   }
-  if ($kind -eq 'cleanup') { $ui.DoneHint.Visibility = 'Collapsed' }
 }
 
 function Complete-Job($res) {
@@ -1627,14 +1569,6 @@ function Complete-Job($res) {
       $msg = 'Settings were saved. ' + [string]$res.message
       Show-Done 'setup' $false 'Almost done' $msg $rows
     }
-    return
-  }
-  if ($kind -eq 'cleanup') {
-    $n = @($res.removed).Count
-    $rows = @()
-    foreach ($r in @($res.removed)) { $rows += ,@('Removed', ([string]$r -replace '^Removed ', '' -replace '^Deleted ', '' -replace '^Stopped ', 'Stopped ' )) }
-    if ($n -eq 0) { Show-Done 'cleanup' $true 'Already clean' 'There was nothing to remove. You can set up Codex now.' @() }
-    else { Show-Done 'cleanup' $true 'Cleanup finished' 'Everything is clean. Node.js is still installed. Now set up Codex with your key.' @() }
     return
   }
 }
@@ -1686,18 +1620,6 @@ $ui.BtnSetup.Add_Click({
   Start-WorkerJob 'setup' $state.chosen $mf
 })
 
-$ui.BtnCleanup.Add_Click({ $ui.Overlay.Visibility = 'Visible' })
-$ui.BtnCancelClean.Add_Click({ $ui.Overlay.Visibility = 'Collapsed' })
-$ui.BtnConfirmClean.Add_Click({
-  $ui.Overlay.Visibility = 'Collapsed'
-  $state.logLines.Clear(); $ui.LogText.Text = ''
-  $ui.ProgTitle.Text = 'Cleaning up Codex'
-  $ui.ProgSub.Text = 'Please keep this window open.'
-  Build-Steps @(@('close', 'Close Codex'), @('uninstall', 'Uninstall Codex CLI'), @('files', 'Delete settings and files'), @('cache', 'Clean npm cache'), @('env', 'Remove saved keys'))
-  Show-Page 'PageProgress'
-  Start-WorkerJob 'cleanup' $null $null
-})
-
 $ui.BtnDone.Add_Click({ $win.Close() })
 $ui.BtnRetry.Add_Click({ Show-Page 'PageKey'; Clear-KeyError })
 
@@ -1732,7 +1654,6 @@ if ($env:AGENTSII_SCREENSHOT_PAGE) {
     'done' {
       Show-Done 'setup' $true "You're all set" 'Close the Codex app and open it again. Your models are in the model list.' @(@('Default model', 'glm-5.3-abliterated'), @('Models added', '5'), @('Provider', 'moha (Refuseless)'), @('Connection test', 'Passed'))
     }
-    'cleanup' { $ui.Overlay.Visibility = 'Visible' }
   }
 }
 

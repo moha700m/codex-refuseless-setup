@@ -4,18 +4,16 @@ Connects **OpenAI Codex** (the desktop app and the CLI) to **Refuseless**. You o
 
 ## Windows app (recommended): agentsii-Codex-Setup.exe
 
-**Download:** [agentsii-Codex-Setup.exe](https://github.com/moha700m/codex-refuseless-setup/releases/download/v2.0.0/agentsii-Codex-Setup.exe)
+**Download:** [agentsii-Codex-Setup.exe](https://github.com/moha700m/codex-refuseless-setup/releases/latest/download/agentsii-Codex-Setup.exe)
 
 1. Double-click `agentsii-Codex-Setup.exe`. No terminal needed.
    If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**.
    That warning appears because the app is not code-signed.
-2. **Optional, to start clean:** click **Clean up Codex** at the bottom left, then **Clean up**.
-   This removes the Codex CLI, all Codex settings, sessions and the saved key. There is no backup. Node.js stays installed.
-3. Paste your Refuseless API key and click **Continue**.
-4. **Choose your model.** The one you pick becomes the default. All models stay available in the Codex app.
-5. Click **Set up Codex** and keep the window open. It installs Node.js and the Codex CLI if they are missing,
-   writes the settings, saves the key and runs a real connection test.
-6. When you see **You're all set**, close the Codex app and open it again. Your models are in the model list.
+2. Paste your Refuseless API key and click **Continue**.
+3. **Choose your model.** The one you pick becomes the default. All models stay available in the Codex app.
+4. Click **Set up Codex** and keep the window open. It installs Node.js and the Codex CLI if they are missing,
+   writes the settings (overwriting any previous Codex config), saves the key and runs a real connection test.
+5. When you see **You're all set**, close the Codex app and open it again. Your models are in the model list.
 
 ## Script version (Windows .bat, Mac, Linux)
 
@@ -29,7 +27,7 @@ Connects **OpenAI Codex** (the desktop app and the CLI) to **Refuseless**. You o
 ## What setup writes
 
 - `~/.codex/config.toml`: provider `moha`, base URL `https://api.refuseless.com/v1`, `wire_api = "responses"`,
-  `requires_openai_auth = false`, and your chosen model as `model`.
+  `requires_openai_auth = false`, and your chosen model as `model`. Setup overwrites this file.
 - `~/.codex/moha.key`: your key. Codex reads it through `[model_providers.moha.auth]`.
 - `~/.codex/moha_models.json`: the model catalog with every model from your account.
 - One `~/.codex/<name>.config.toml` profile per model.
