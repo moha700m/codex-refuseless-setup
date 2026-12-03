@@ -193,7 +193,7 @@ function Ensure-Node {
   if ($m -gt 0) { Write-Log 'warn' 'Node.js is too old. Installing a newer version...' } else { Write-Log 'warn' 'Node.js is not installed. Installing it now...' }
   if ($script:IsWin -and (Get-Command winget -ErrorAction SilentlyContinue)) {
     Write-Log 'info' 'Installing Node.js LTS with winget (if Windows asks a question, click Yes)...'
-    $r = Invoke-LoggedProcess 'winget' @('install', '--id', 'OpenJS.NodeJS.LTS', '-e', '--silent', '--accept-source-agreements', '--accept-package-agreements') 900 $null
+    $r = Invoke-LoggedProcess 'winget' @('install', '--id', 'OpenJS.NodeJS.LTS', '-e', '--silent', '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity') 600 $null
     Start-Sleep -Seconds 2
     Refresh-Path
   }
@@ -342,7 +342,10 @@ function Invoke-LoggedProcess($exe, $argList, $timeoutSec, $workDir, $showOutput
   $code = 124
   if (-not $timedOut) { try { $code = $p.ExitCode } catch { $code = 1 } }
   $text = ''
-  try { $text = $outTask.Result + "`n" + $errTask.Result } catch {}
+  try {
+    if ([Threading.Tasks.Task]::WaitAll(@($outTask, $errTask), 5000)) { $text = $outTask.Result + "`n" + $errTask.Result }
+  } catch {}
+  $script:LastProcText = [string]$text
   if ($showOutput -and $text) {
     $lines = @($text -split "`r?`n" | Where-Object { $_.Trim() } | ForEach-Object { ($_ -replace '[\x00-\x08\x0b\x0c\x0e-\x1f]', '').TrimEnd() })
     # keep it readable: drop npm progress spinner noise
@@ -357,8 +360,10 @@ function Test-CodexWorks {
   $c = Get-CodexCmd
   if (-not $c) { return $null }
   try {
-    $v = (& $c --version 2>$null | Select-Object -First 1)
-    if ($LASTEXITCODE -eq 0 -and $v) { return [string]$v }
+    $script:LastProcText = ''
+    $r = Invoke-LoggedProcess $c @('--version') 60 $null $false
+    $v = ($script:LastProcText -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)
+    if ($r -eq 0 -and $v) { return [string]$v }
   } catch {}
   return $null
 }
@@ -384,7 +389,11 @@ function Ensure-Codex {
   if ($existing) { Write-Log 'info' ('Codex is installed (' + $existing + '). Updating to the latest version...') } else { Write-Log 'info' 'Installing Codex CLI...' }
 
   $defaultPrefix = $null
-  try { $defaultPrefix = ((& $npm prefix -g 2>$null) | Out-String).Trim() } catch {}
+  try {
+    $pf = Join-Path (Get-TempDir) ('agentsii-prefix-' + [guid]::NewGuid().ToString('N') + '.txt')
+    & $npm prefix -g > $pf 2>$null
+    if (Test-Path $pf) { $defaultPrefix = ((Get-Content $pf -Raw) -replace '\s', ''); Remove-Item -Force $pf -ErrorAction SilentlyContinue }
+  } catch {}
   $userPrefix = Get-UserNpmPrefix
   $usePrefix = $null
   if ($defaultPrefix -and (Test-WritableDir $defaultPrefix)) {
@@ -765,10 +774,8 @@ function Invoke-Cleanup {
   $found = $false
   $npm = Get-NpmCmd
   if ($npm) {
-    & $npm ls -g --depth=0 '@openai/codex' *> $null
-    if ($LASTEXITCODE -eq 0) {
-      & $npm uninstall -g '@openai/codex' --loglevel=error *> $null
-      if ($LASTEXITCODE -eq 0) { Gone 'Removed Codex from npm'; $found = $true }
+    if ((Invoke-LoggedProcess $npm @('ls', '-g', '--depth=0', '@openai/codex') 120 $null $false) -eq 0) {
+      if ((Invoke-LoggedProcess $npm @('uninstall', '-g', '@openai/codex', '--loglevel=error') 300 $null $false) -eq 0) { Gone 'Removed Codex from npm'; $found = $true }
     }
   }
   if ($script:IsWin) {
@@ -780,10 +787,8 @@ function Invoke-Cleanup {
     $mod = Join-Path $npmDir 'node_modules\@openai\codex'
     if (Test-Path $mod) { Remove-Item -Recurse -Force $mod -ErrorAction SilentlyContinue; Gone ('Removed ' + $mod); $found = $true }
     if (Get-Command winget -ErrorAction SilentlyContinue) {
-      & winget list --id OpenAI.Codex -e --accept-source-agreements *> $null
-      if ($LASTEXITCODE -eq 0) {
-        & winget uninstall --id OpenAI.Codex -e --silent --accept-source-agreements *> $null
-        if ($LASTEXITCODE -eq 0) { Gone 'Removed Codex from winget'; $found = $true } else { Write-Log 'warn' 'Could not uninstall Codex from winget' }
+      if ((Invoke-LoggedProcess 'winget' @('list', '--id', 'OpenAI.Codex', '-e', '--accept-source-agreements', '--disable-interactivity') 120 $null $false) -eq 0) {
+        if ((Invoke-LoggedProcess 'winget' @('uninstall', '--id', 'OpenAI.Codex', '-e', '--silent', '--accept-source-agreements', '--disable-interactivity') 300 $null $false) -eq 0) { Gone 'Removed Codex from winget'; $found = $true } else { Write-Log 'warn' 'Could not uninstall Codex from winget' }
       }
     }
   } else {
@@ -814,8 +819,7 @@ function Invoke-Cleanup {
   Send-Progress 'cache' 'running' ''
   Write-Log 'info' 'Cleaning the npm cache...'
   if ($npm) {
-    & $npm cache clean --force *> $null
-    if ($LASTEXITCODE -eq 0) { Gone 'Cleaned the npm cache' }
+    if ((Invoke-LoggedProcess $npm @('cache', 'clean', '--force') 180 $null $false) -eq 0) { Gone 'Cleaned the npm cache' }
     if ($script:IsWin) { $npx = Join-Path $env:LOCALAPPDATA 'npm-cache\_npx' } else { $npx = Join-Path $HOME '.npm/_npx' }
     if (Test-Path $npx) { Remove-Item -Recurse -Force $npx -ErrorAction SilentlyContinue }
   } else { Write-Log 'ok' 'npm is not installed' }
@@ -875,6 +879,13 @@ $ErrorActionPreference = 'Continue'
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
 
 $script:CliArgs = @($args)
+# A compiled .exe (ps2exe) may not fill $args; fall back to the raw command line.
+if ($script:CliArgs.Count -eq 0) {
+  try {
+    $raw = @([Environment]::GetCommandLineArgs())
+    if ($raw.Count -gt 1) { $script:CliArgs = @($raw[1..($raw.Count - 1)]) }
+  } catch {}
+}
 
 function Get-SelfCommand {
   $exe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
@@ -926,6 +937,7 @@ if ($script:CliArgs -contains '--worker') {
   $events = Get-ArgValue '--events'
   $modelsFile = Get-ArgValue '--models'
   $key = $env:MOHA_SETUP_KEY
+  Add-Event $events @{ t = 'log'; level = 'dim'; msg = ('worker started: ' + $mode) }
   Remove-Item Env:\MOHA_SETUP_KEY -ErrorAction SilentlyContinue
   $script:LogCb = { param($l, $m) Add-Event $events @{ t = 'log'; level = $l; msg = $m } }.GetNewClosure()
   $script:ProgressCb = { param($id, $st, $d) Add-Event $events @{ t = 'step'; id = $id; state = $st; detail = $d } }.GetNewClosure()
@@ -961,7 +973,7 @@ if ($script:CliArgs -contains '--worker') {
 }
 
 # ---------------- GUI ----------------
-Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Drawing
 
 $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -1356,7 +1368,7 @@ function New-StepRow($id, $label) {
   $rot = New-Object Windows.Media.RotateTransform
   $spin.RenderTransform = $rot; $spin.RenderTransformOrigin = New-Object Windows.Point(0.5, 0.5)
   $anim = New-Object Windows.Media.Animation.DoubleAnimation
-  $anim.From = 0; $anim.To = 360; $anim.Duration = [Windows.Duration]::new([TimeSpan]::FromSeconds(0.9))
+  $anim.From = 0; $anim.To = 360; $anim.Duration = New-Object Windows.Duration ([TimeSpan]::FromSeconds(0.9))
   $anim.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
   $rot.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, $anim)
   foreach ($e in @($ring, $fill, $spin, $tick, $bang)) { [void]$icon.Children.Add($e) }
