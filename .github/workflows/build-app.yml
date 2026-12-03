@@ -17,18 +17,59 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build exe with ps2exe
+      - name: Build exe (plain C#, .NET Framework 4.8 compiler)
         shell: powershell
         run: |
-          Set-PSRepository PSGallery -InstallationPolicy Trusted
-          Install-Module ps2exe -Scope CurrentUser -Force
-          Import-Module ps2exe
+          $csc = Get-ChildItem "$env:WINDIR\Microsoft.NET\Framework64\v4*" -Filter csc.exe | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+          "compiler: $csc"
+          $fw = Split-Path $csc
           New-Item -ItemType Directory -Force dist | Out-Null
-          Invoke-ps2exe -inputFile app\agentsii-codex-setup.ps1 -outputFile dist\agentsii-Codex-Setup.exe `
-            -noConsole -noOutput -noError -STA -x64 -DPIAware -iconFile app\agentsii.ico `
-            -title 'agentsii Codex Setup' -product 'agentsii Codex Setup' -company 'agentsii' `
-            -copyright '(c) 2026 agentsii. All rights reserved.' -version '2.0.1.0'
-          Get-Item dist\agentsii-Codex-Setup.exe | Select-Object Name, Length
+          & $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /codepage:65001 `
+            /win32icon:app\csharp\agentsii.ico /win32manifest:app\csharp\app.manifest `
+            /resource:app\csharp\ui.xaml,ui.xaml `
+            /r:"$fw\WPF\PresentationFramework.dll" /r:"$fw\WPF\PresentationCore.dll" /r:"$fw\WPF\WindowsBase.dll" `
+            /r:System.Xaml.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Drawing.dll `
+            /out:dist\agentsii-Codex-Setup.exe app\csharp\Engine.cs app\csharp\Program.cs app\csharp\AssemblyInfo.cs
+          if ($LASTEXITCODE -ne 0) { throw "csc failed" }
+          $f = Get-Item dist\agentsii-Codex-Setup.exe
+          $f | Select-Object Name, Length
+          $f.VersionInfo | Format-List FileDescription, ProductName, CompanyName, LegalCopyright, FileVersion, ProductVersion
+
+      - name: Static checks (embedded PowerShell host? signature? Defender scan)
+        shell: powershell
+        run: |
+          $exe = (Resolve-Path dist\agentsii-Codex-Setup.exe).Path
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          $ascii = [Text.Encoding]::ASCII.GetString($bytes)
+          $uni = [Text.Encoding]::Unicode.GetString($bytes)
+          foreach ($needle in 'System.Management.Automation', 'ps2exe', 'powershell.exe') {
+            $hit = $ascii.Contains($needle) -or $uni.Contains($needle)
+            "contains '$needle': $hit"
+          }
+          $sig = Get-AuthenticodeSignature $exe
+          "Authenticode status: $($sig.Status)"
+          $mp = Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform" -Filter MpCmdRun.exe -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+          if (-not $mp) { $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
+          "MpCmdRun: $mp"
+          & $mp -SignatureUpdate 2>&1 | Select-Object -Last 2
+          & $mp -Scan -ScanType 3 -File $exe -DisableRemediation 2>&1
+          "Defender scan exit code: $LASTEXITCODE (0 = no threat found)"
+
+      - name: Compare with previous ps2exe build (v2.0.1) - Defender scan
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force compare | Out-Null
+          curl.exe -sL -o compare\v2.0.1-ps2exe.exe https://github.com/moha700m/codex-refuseless-setup/releases/download/v2.0.1/agentsii-Codex-Setup.exe
+          Get-FileHash compare\v2.0.1-ps2exe.exe -Algorithm SHA256 | Format-List
+          $bytes = [IO.File]::ReadAllBytes("$PWD\compare\v2.0.1-ps2exe.exe")
+          $ascii = [Text.Encoding]::ASCII.GetString($bytes); $uni = [Text.Encoding]::Unicode.GetString($bytes)
+          foreach ($needle in 'System.Management.Automation', 'ps2exe', 'powershell.exe') {
+            "v2.0.1 contains '$needle': $($ascii.Contains($needle) -or $uni.Contains($needle))"
+          }
+          $mp = Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform" -Filter MpCmdRun.exe -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+          if (-not $mp) { $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
+          & $mp -Scan -ScanType 3 -File "$PWD\compare\v2.0.1-ps2exe.exe" -DisableRemediation 2>&1
+          "Defender scan (v2.0.1) exit code: $LASTEXITCODE (0 = no threat found)"
 
       - name: Start mock Refuseless server
         shell: powershell
