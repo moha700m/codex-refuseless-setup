@@ -20,9 +20,18 @@ jobs:
       - name: Build exe (plain C#, .NET Framework 4.8 compiler)
         shell: powershell
         run: |
-          $csc = Get-ChildItem "$env:WINDIR\Microsoft.NET\Framework64\v4*" -Filter csc.exe | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+          $csc = Get-ChildItem "$env:WINDIR\Microsoft.NET\Framework64" -Directory -Filter "v4*" -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'csc.exe' } | Where-Object { Test-Path $_ } | Sort-Object | Select-Object -Last 1
+          if (-not $csc) {
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            if (Test-Path $vswhere) {
+              $vs = & $vswhere -latest -property installationPath
+              $csc = Get-ChildItem "$vs\MSBuild\Current\Bin\Roslyn\csc.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+            }
+          }
+          if (-not $csc) { Get-ChildItem "$env:WINDIR\Microsoft.NET" -Recurse -Filter csc.exe -ErrorAction SilentlyContinue | Select-Object FullName; throw "csc.exe not found" }
           "compiler: $csc"
           $fw = Split-Path $csc
+          if (-not (Test-Path "$fw\WPF\PresentationFramework.dll")) { $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319" }
           New-Item -ItemType Directory -Force dist | Out-Null
           & $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /codepage:65001 `
             /win32icon:app\csharp\agentsii.ico /win32manifest:app\csharp\app.manifest `
