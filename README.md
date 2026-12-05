@@ -15,6 +15,19 @@ Connects **OpenAI Codex** (the desktop app and the CLI) to **Refuseless**. You o
    writes the settings (overwriting any previous Codex config), saves the key and runs a real connection test.
 5. When you see **You're all set**, close the Codex app and open it again. Your models are in the model list.
 
+## Venice version: agentsii-Codex-Venice-Setup.exe
+
+The same app, but it connects Codex to **[Venice](https://venice.ai)** (`https://api.venice.ai/api/v1`) instead of Refuseless.
+
+**Download:** [agentsii-Codex-Venice-Setup.exe](https://github.com/moha700m/codex-refuseless-setup/releases/download/v2.2.0-venice/agentsii-Codex-Venice-Setup.exe)
+
+- Paste your **Venice API key** (venice.ai > Settings > API), choose a model, click **Set up Codex**.
+- The model list comes from your Venice account. Only models that support tool calling are shown, because Codex needs it.
+  Each model's own reasoning levels and context size are used.
+- Your Venice account needs credit (USD or Diem). Without credit the connection test reports "balance is empty or too low".
+- It writes the same files as the Refuseless version (provider `moha`), so running one version replaces the other's settings.
+- Built from the same source with `/define:VENICE` (see `Brand` in `app/csharp/Engine.cs`).
+
 ## Is it safe? How to verify your download
 
 - **Open source:** the full source is in this repository (`app/csharp/`) and the Windows app is built
@@ -55,4 +68,4 @@ Only do this if you downloaded the file from this repository's Releases page.
 
 All on-screen text is plain English (ASCII).
 
-(c) 2026 agentsii. All rights reserved. Unofficial; not affiliated with OpenAI or Refuseless.
+(c) 2026 agentsii. All rights reserved. Unofficial; not affiliated with OpenAI, Refuseless or Venice.

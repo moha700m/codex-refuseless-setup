@@ -1,5 +1,6 @@
-// agentsii Codex Setup 2.1.0 -- engine (setup logic). Plain C# compiled with the .NET Framework compiler.
-// Ported from the PowerShell version (2.0.1). The API key is kept in memory and in ~/.codex/moha.key only; it is never logged.
+// agentsii Codex Setup 2.2.0 -- engine (setup logic). Plain C# compiled with the .NET Framework compiler.
+// Ported from the PowerShell version (2.0.1). One source, two builds: the default build targets Refuseless,
+// building with /define:VENICE targets Venice (https://venice.ai). The API key is kept in memory and in ~/.codex/moha.key only; it is never logged.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -18,7 +19,29 @@ namespace Agentsii
 {
     public static class AppInfo
     {
-        public const string Version = "2.1.0";
+        public const string Version = "2.2.0";
+    }
+
+    // Everything that differs between the Refuseless build and the Venice build.
+    public static class Brand
+    {
+#if VENICE
+        public const string Name = "Venice";
+        public const string Host = "api.venice.ai";
+        public const string DefaultBaseUrl = "https://api.venice.ai/api/v1";
+        public const string Slug = "codex-venice-setup";
+        public const string AppTitle = "agentsii Codex Setup (Venice)";
+        public static readonly string[] Known = { "glm-5-3-flash-uncensored", "deepseek-v4-1-flash-uncensored", "z-ai-glm-5-3", "deepseek-v4-1-flash", "minimax-m3-1-flash" };
+#else
+        public const string Name = "Refuseless";
+        public const string Host = "api.refuseless.com";
+        public const string DefaultBaseUrl = "https://api.refuseless.com/v1";
+        public const string Slug = "codex-refuseless-setup";
+        public const string AppTitle = "agentsii Codex Setup";
+        public static readonly string[] Known = { "glm-5.3-abliterated", "glm-5.3-flash-abliterated", "deepseek-v4.1-flash-abliterated", "deepseek-v4.1-flash-fast", "minimax-m3.1-flash" };
+#endif
+        public static string Recommended { get { return Known[0]; } }
+        public const string Description = "Connects the Codex app to " + Name + ". Paste your API key, choose a model, and it sets everything up.";
     }
 
     public class ApiResult
@@ -38,6 +61,8 @@ namespace Agentsii
         public bool Fetched;
         public List<string> Models = new List<string>();
         public Dictionary<string, double> Ctx = new Dictionary<string, double>();
+        // Reasoning efforts a model accepts, when the API reports them (Venice: model_spec.capabilities.reasoningEffortOptions).
+        public Dictionary<string, List<string>> Efforts = new Dictionary<string, List<string>>();
         public string Message = "";
     }
 
@@ -183,10 +208,10 @@ namespace Agentsii
     public static class Engine
     {
         public static readonly bool IsWin = Environment.OSVersion.Platform == PlatformID.Win32NT;
-        public static readonly string[] Known = { "glm-5.3-abliterated", "glm-5.3-flash-abliterated", "deepseek-v4.1-flash-abliterated", "deepseek-v4.1-flash-fast", "minimax-m3.1-flash" };
+        public static readonly string[] Known = Brand.Known;
         const int NodeMin = 18;
         public static int NpmTimeoutSec = 360;
-        public static string BaseUrl = "https://api.refuseless.com/v1";
+        public static string BaseUrl = Brand.DefaultBaseUrl;
         public const string ProviderId = "moha";
         public static readonly string UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) agentsii-codex-setup/" + AppInfo.Version;
 
@@ -781,7 +806,7 @@ namespace Agentsii
             return false;
         }
 
-        // ---------- HTTP (Refuseless) ----------
+        // ---------- HTTP (provider API) ----------
 
         public static ApiResult InvokeApi(string method, string url, string key, string bodyJson, int timeoutSec)
         {
@@ -839,7 +864,7 @@ namespace Agentsii
             {
                 string code = r.Code + " " + r.Message;
                 if (code.Contains("Timeout")) return new Explanation { Kind = "net", Msg = "The server did not respond in time. Check your internet and try again." };
-                if (Regex.IsMatch(code, "NameResolutionFailure|ConnectFailure")) return new Explanation { Kind = "net", Msg = "Could not reach api.refuseless.com. Check your internet (or try a VPN)." };
+                if (Regex.IsMatch(code, "NameResolutionFailure|ConnectFailure")) return new Explanation { Kind = "net", Msg = "Could not reach " + Brand.Host + ". Check your internet (or try a VPN)." };
                 if (Regex.IsMatch(code, "TrustFailure|SecureChannelFailure|SSL|TLS")) return new Explanation { Kind = "net", Msg = "There is an SSL certificate problem. Security software or a proxy may be intercepting the connection." };
                 return new Explanation { Kind = "net", Msg = "Could not connect to the server. Check your internet." };
             }
@@ -857,10 +882,10 @@ namespace Agentsii
             if (isHtml && (r.Status == 403 || r.Status == 503 || Regex.IsMatch(t, "(?i)cloudflare|attention required|just a moment")))
                 return new Explanation { Kind = "cf", Msg = "Cloudflare blocked the connection (this is not a problem with your key). Turn off your VPN or switch networks, then try again." };
             if (r.Status == 401 || Regex.IsMatch(apiMsg, @"(?i)invalid.*(api)?.?key|unauthori[sz]ed|incorrect api key"))
-                return new Explanation { Kind = "key", Msg = "The API key is invalid or expired. Copy it again from the Refuseless website." };
+                return new Explanation { Kind = "key", Msg = "The API key is invalid or expired. Copy it again from the " + Brand.Name + " website." };
             if (r.Status == 402 || Regex.IsMatch(apiMsg, "(?i)insufficient|balance|credit|quota|payment"))
             {
-                var m = "The key is valid but your balance is empty or too low. Add credit on Refuseless.";
+                var m = "The key is valid but your balance is empty or too low. Add credit on " + Brand.Name + ".";
                 if (apiMsg.Length > 0) m += " (" + apiMsg + ")";
                 return new Explanation { Kind = "balance", Msg = m };
             }
@@ -893,7 +918,46 @@ namespace Agentsii
             var t2 = Json.Get(m, "object_type");
             if (t1 != null) type = t1.ToString(); else if (t2 != null) type = t2.ToString();
             if (type.Length > 0 && Regex.IsMatch(type, "(?i)embed|image|audio")) return false;
+            // Codex needs tool calling. Skip models the API says cannot call tools or are offline (Venice reports both).
+            var spec = Json.Get(m, "model_spec");
+            if (spec != null)
+            {
+                if (Json.Get(spec, "offline") is bool && (bool)Json.Get(spec, "offline")) return false;
+                var caps = Json.Get(spec, "capabilities");
+                var fc = Json.Get(caps, "supportsFunctionCalling");
+                if (fc is bool && !(bool)fc) return false;
+            }
             return true;
+        }
+
+        // Codex reasoning levels, in order. "none"/"minimal" are left out: Codex is set up with reasoning on.
+        static readonly string[] EffortOrder = { "low", "medium", "high", "xhigh", "max" };
+        static readonly string[] DefaultEfforts = { "low", "high", "max" };
+
+        static List<string> EffortOptions(object m)
+        {
+            var r = new List<string>();
+            var opts = Json.Get(Json.Get(Json.Get(m, "model_spec"), "capabilities"), "reasoningEffortOptions") as IEnumerable;
+            if (opts == null || opts is string) return r;
+            foreach (var o in opts)
+            {
+                var e = o == null ? "" : o.ToString().Trim().ToLowerInvariant();
+                if (EffortOrder.Contains(e) && !r.Contains(e)) r.Add(e);
+            }
+            return EffortOrder.Where(r.Contains).ToList();
+        }
+
+        public static List<string> EffortsFor(string slug, Dictionary<string, List<string>> effortsBySlug)
+        {
+            List<string> l;
+            if (effortsBySlug != null && effortsBySlug.TryGetValue(slug, out l) && l != null && l.Count > 0) return l;
+            return DefaultEfforts.ToList();
+        }
+
+        public static string DefaultEffort(string slug, Dictionary<string, List<string>> effortsBySlug)
+        {
+            var l = EffortsFor(slug, effortsBySlug);
+            return l.Contains("low") ? "low" : l[0];
         }
 
         static double? Num(object o)
@@ -902,7 +966,7 @@ namespace Agentsii
             try { return Convert.ToDouble(o, CultureInfo.InvariantCulture); } catch { return null; }
         }
 
-        public static ModelsResult GetRefuselessModels(string key)
+        public static ModelsResult GetModels(string key)
         {
             key = CleanKey(key);
             AddSecret(key);
@@ -929,6 +993,8 @@ namespace Agentsii
                         if (tp != null) ctx = Num(Json.Get(tp, "context_length"));
                     }
                     if (ctx != null) res.Ctx[id] = ctx.Value;
+                    var eff = EffortOptions(m);
+                    if (eff.Count > 0) res.Efforts[id] = eff;
                 }
             }
             if (models.Count > 0)
@@ -950,13 +1016,13 @@ namespace Agentsii
             return res;
         }
 
-        public static CheckResult TestResponses(string key, string model)
+        public static CheckResult TestResponses(string key, string model, string effort)
         {
             var body = new System.Collections.Specialized.OrderedDictionary();
             body["model"] = model;
             body["input"] = "Reply with just: OK";
             var re = new System.Collections.Specialized.OrderedDictionary();
-            re["effort"] = "low";
+            re["effort"] = string.IsNullOrEmpty(effort) ? "low" : effort;
             body["reasoning"] = re;
             body["stream"] = false;
             body["store"] = false;
@@ -976,7 +1042,13 @@ namespace Agentsii
             return p;
         }
 
-        static System.Collections.Specialized.OrderedDictionary ModelEntry(string slug, int priority, double? ctx)
+        static readonly Dictionary<string, string> EffortText = new Dictionary<string, string>
+        {
+            { "low", "Light reasoning (faster)" }, { "medium", "Balanced reasoning" }, { "high", "Deeper reasoning" },
+            { "xhigh", "Extra deep reasoning" }, { "max", "Maximum reasoning" }
+        };
+
+        static System.Collections.Specialized.OrderedDictionary ModelEntry(string slug, int priority, double? ctx, Dictionary<string, List<string>> effortsBySlug)
         {
             long cw = 131072;
             if (ctx != null && ctx.Value > 0) cw = (long)Math.Floor(ctx.Value);
@@ -984,18 +1056,18 @@ namespace Agentsii
             var d = new System.Collections.Specialized.OrderedDictionary();
             d["slug"] = slug;
             d["display_name"] = slug;
-            d["description"] = "Refuseless (moha)";
+            d["description"] = Brand.Name + " (moha)";
             d["priority"] = priority;
             d["visibility"] = "list";
             d["context_window"] = cw;
             d["max_context_window"] = cw;
             d["input_modalities"] = new[] { "text" };
-            d["default_reasoning_level"] = "low";
+            d["default_reasoning_level"] = DefaultEffort(slug, effortsBySlug);
             var levels = new List<object>();
-            foreach (var pair in new[] { new[] { "low", "Light reasoning (faster)" }, new[] { "high", "Deeper reasoning" }, new[] { "max", "Maximum reasoning" } })
+            foreach (var e in EffortsFor(slug, effortsBySlug))
             {
                 var l = new System.Collections.Specialized.OrderedDictionary();
-                l["effort"] = pair[0]; l["description"] = pair[1];
+                l["effort"] = e; l["description"] = EffortText[e];
                 levels.Add(l);
             }
             d["supported_reasoning_levels"] = levels;
@@ -1019,7 +1091,7 @@ namespace Agentsii
 
         // Write key file, catalog, config.toml and per-model profiles. Existing files with these names are replaced
         // (this is how setup works without a separate cleanup step).
-        public static WriteResult WriteCodexConfig(string key, List<string> models, string chosen, Dictionary<string, double> ctxBySlug)
+        public static WriteResult WriteCodexConfig(string key, List<string> models, string chosen, Dictionary<string, double> ctxBySlug, Dictionary<string, List<string>> effortsBySlug)
         {
             var home = CodexDir;
             if (!Directory.Exists(home)) Directory.CreateDirectory(home);
@@ -1036,7 +1108,7 @@ namespace Agentsii
                 double? ctx = null;
                 double cv;
                 if (ctxBySlug != null && ctxBySlug.TryGetValue(s, out cv)) ctx = cv;
-                entries.Add(ModelEntry(s, i, ctx));
+                entries.Add(ModelEntry(s, i, ctx, effortsBySlug));
             }
             var catalog = new System.Collections.Specialized.OrderedDictionary();
             catalog["models"] = entries;
@@ -1055,13 +1127,13 @@ namespace Agentsii
             var argsToml = string.Join(", ", authArgs.Select(TomlString));
             var lines = new[]
             {
-                "# Written by agentsii Codex Setup " + AppInfo.Version + " -- Codex on Refuseless (provider moha)",
+                "# Written by agentsii Codex Setup " + AppInfo.Version + " -- Codex on " + Brand.Name + " (provider moha)",
                 "# The API key is not in this file. It is stored in moha.key and read by the auth command below.",
                 "# Switch models:  /model inside the Codex app,  or  codex -m <model-name>,  or  codex -p <profile>.",
                 "",
                 "model_provider = " + TomlString(ProviderId),
                 "model = " + TomlString(chosen),
-                "model_reasoning_effort = \"low\"",
+                "model_reasoning_effort = " + TomlString(DefaultEffort(chosen, effortsBySlug)),
                 "model_catalog_json = " + TomlString(catalogFile),
                 "",
                 "[model_providers." + ProviderId + "]",
@@ -1096,7 +1168,7 @@ namespace Agentsii
             {
                 var p = ProfileName(s);
                 if (!seen.Add(p)) continue;
-                WriteUtf8NoBom(Path.Combine(home, p + ".config.toml"), "# moha-profile (codex-refuseless-setup)\nmodel_provider = \"moha\"\nmodel = " + TomlString(s) + "\nmodel_reasoning_effort = \"low\"\n");
+                WriteUtf8NoBom(Path.Combine(home, p + ".config.toml"), "# moha-profile (" + Brand.Slug + ")\nmodel_provider = \"moha\"\nmodel = " + TomlString(s) + "\nmodel_reasoning_effort = " + TomlString(DefaultEffort(s, effortsBySlug)) + "\n");
                 var pr = new System.Collections.Specialized.OrderedDictionary();
                 pr["p"] = p; pr["s"] = s;
                 profiles.Add(pr);
@@ -1119,14 +1191,14 @@ namespace Agentsii
             Directory.CreateDirectory(td);
             int code = RunLogged(codex, new[] { "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "Reply with exactly: OK" }, 150, td, true);
             try { Directory.Delete(td, true); } catch { }
-            if (code == 0) return new CheckResult { Ok = true, Msg = "Codex is working on Refuseless." };
+            if (code == 0) return new CheckResult { Ok = true, Msg = "Codex is working on " + Brand.Name + "." };
             if (code == 124) return new CheckResult { Ok = false, Msg = "Codex took too long and did not reply." };
             return new CheckResult { Ok = false, Msg = "Codex could not reply (exit code " + code + "). See the log above." };
         }
 
         // ---------- full setup ----------
 
-        public static SetupResult Setup(string key, string chosen, List<string> models, Dictionary<string, double> ctxBySlug)
+        public static SetupResult Setup(string key, string chosen, List<string> models, Dictionary<string, double> ctxBySlug, Dictionary<string, List<string>> effortsBySlug)
         {
             key = CleanKey(key);
             AddSecret(key);
@@ -1143,14 +1215,14 @@ namespace Agentsii
             Progress("config", "running", "");
             if (models == null || models.Count == 0)
             {
-                var m = GetRefuselessModels(key);
-                models = m.Models; ctxBySlug = m.Ctx;
+                var m = GetModels(key);
+                models = m.Models; ctxBySlug = m.Ctx; effortsBySlug = m.Efforts;
             }
             if (models.Count == 0) models = Known.ToList();
             if (string.IsNullOrEmpty(chosen) || !models.Contains(chosen)) chosen = models[0];
             var ordered = new List<string> { chosen };
             ordered.AddRange(models.Where(m => m != chosen));
-            var w = WriteCodexConfig(key, ordered, chosen, ctxBySlug);
+            var w = WriteCodexConfig(key, ordered, chosen, ctxBySlug, effortsBySlug);
             Log("ok", "Wrote settings to: " + w.Config);
             Log("ok", "Saved the API key securely to: " + w.Key);
             Log("ok", "Added " + ordered.Count + " model(s) to Codex. Default: " + chosen);
@@ -1158,8 +1230,8 @@ namespace Agentsii
 
             Progress("test", "running", "");
             Log("info", "Testing " + chosen + " (Responses API)...");
-            var t = TestResponses(key, chosen);
-            if (t.Ok) Log("ok", "Refuseless replied on " + chosen); else Log("warn", "Test call failed: " + t.Msg);
+            var t = TestResponses(key, chosen, DefaultEffort(chosen, effortsBySlug));
+            if (t.Ok) Log("ok", Brand.Name + " replied on " + chosen); else Log("warn", "Test call failed: " + t.Msg);
             Log("info", "Testing Codex itself...");
             var c = CodexSelfTest();
             if (c.Ok) Log("ok", c.Msg); else Log("warn", c.Msg);
