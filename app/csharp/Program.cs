@@ -94,7 +94,7 @@ namespace Agentsii
                     var r = Engine.GetModels(key);
                     AddEvent(events, new Dictionary<string, object> {
                         { "t", "result" }, { "kind", "fetch" }, { "ok", r.Ok }, { "keyError", r.KeyError }, { "fetched", r.Fetched },
-                        { "models", r.Models }, { "ctx", r.Ctx }, { "efforts", r.Efforts }, { "message", Engine.ProtectText(r.Message) } });
+                        { "models", r.Models }, { "ctx", r.Ctx }, { "efforts", r.Efforts }, { "notes", r.Notes }, { "message", Engine.ProtectText(r.Message) } });
                     return 0;
                 }
                 if (mode == "setup")
@@ -151,6 +151,7 @@ namespace Agentsii
         List<string> models = new List<string>();
         Dictionary<string, double> ctx = new Dictionary<string, double>();
         Dictionary<string, List<string>> efforts = new Dictionary<string, List<string>>();
+        Dictionary<string, string> notes = new Dictionary<string, string>();
         string chosen = "";
         Process worker;
         string events;
@@ -215,9 +216,10 @@ namespace Agentsii
                 var demo = Brand.Known;
                 if (shot == "models")
                 {
-                    foreach (var m in demo) U<ListBox>("ModelList").Items.Add(new ModelItem { Name = m, Note = m == Brand.Recommended ? "Recommended" : Brand.Name + " model" });
+                    notes = Engine.BakedNotes();
+                    foreach (var m in demo) U<ListBox>("ModelList").Items.Add(new ModelItem { Name = m, Note = NoteFor(m) });
                     U<ListBox>("ModelList").SelectedIndex = 0;
-                    U<TextBlock>("ModelsCount").Text = "5 available";
+                    U<TextBlock>("ModelsCount").Text = demo.Length + " available";
                     ShowPage("PageModels");
                 }
                 else if (shot == "progress")
@@ -235,7 +237,7 @@ namespace Agentsii
                 else if (shot == "done")
                 {
                     ShowDone(true, "You're all set", "Close the Codex app and open it again. Your models are in the model list.",
-                        new[] { new[] { "Default model", Brand.Recommended }, new[] { "Models added", "5" }, new[] { "Provider", "moha (" + Brand.Name + ")" }, new[] { "Connection test", "Passed" } });
+                        new[] { new[] { "Default model", Brand.Recommended }, new[] { "Models added", demo.Length.ToString() }, new[] { "Provider", "moha (" + Brand.Name + ")" }, new[] { "Connection test", "Passed" } });
                 }
             }
 
@@ -263,6 +265,14 @@ namespace Agentsii
                     Window.Top = Math.Max(wa.Top, wa.Bottom - Window.Height);
             }
             catch { }
+        }
+
+        string NoteFor(string m)
+        {
+            string n;
+            bool has = notes.TryGetValue(m, out n) && !string.IsNullOrEmpty(n);
+            if (m == Brand.Recommended) return has ? "Recommended - " + n.ToLowerInvariant() : "Recommended";
+            return has ? n : Brand.Name + " model";
         }
 
         static Brush Col(string hex) { return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); }
@@ -570,9 +580,12 @@ namespace Agentsii
                 var cd = Json.Get(res, "ctx") as IDictionary<string, object>;
                 if (cd != null) foreach (var kv in cd) { try { ctx[kv.Key] = Convert.ToDouble(kv.Value); } catch { } }
                 efforts = Program.EffortMap(Json.Get(res, "efforts"));
+                notes = new Dictionary<string, string>();
+                var nd = Json.Get(res, "notes") as IDictionary<string, object>;
+                if (nd != null) foreach (var kv in nd) if (kv.Value != null) notes[kv.Key] = kv.Value.ToString();
                 var list = U<ListBox>("ModelList");
                 list.Items.Clear();
-                foreach (var m in models) list.Items.Add(new ModelItem { Name = m, Note = m == Brand.Recommended ? "Recommended" : Brand.Name + " model" });
+                foreach (var m in models) list.Items.Add(new ModelItem { Name = m, Note = NoteFor(m) });
                 if (list.Items.Count > 0) list.SelectedIndex = 0;
                 U<TextBlock>("ModelsCount").Text = models.Count + " available";
                 if (!B(res, "fetched"))

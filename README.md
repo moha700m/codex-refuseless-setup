@@ -22,8 +22,14 @@ The same app, but it connects Codex to **[Venice](https://venice.ai)** (`https:/
 **Download:** [agentsii-Codex-Venice-Setup.exe](https://github.com/moha700m/codex-refuseless-setup/releases/download/v2.2.0-venice/agentsii-Codex-Venice-Setup.exe)
 
 - Paste your **Venice API key** (venice.ai > Settings > API), choose a model, click **Set up Codex**.
-- The model list comes from your Venice account. Only models that support tool calling are shown, because Codex needs it.
-  Each model's own reasoning levels and context size are used.
+- **Only uncensored / abliterated models** are offered (9 today: `glm-5-3-flash-uncensored` (recommended),
+  `abliteration-abliterated-model-large-flash`, `deepseek-v4-1-flash-1017-uncensored`, `deepseek-v4-1-flash-uncensored`,
+  `qwen-3-6-plus` (Qwen 3.6 Plus Uncensored), `abliteration-abliterated-model-large-v2`, `olafangensan-glm-4.7-flash-heretic`,
+  `venice-uncensored-1-2`, `venice-uncensored-role-play`). The list is read live from Venice, so new uncensored models show up
+  on their own; a built-in copy (`app/csharp/VeniceModels.cs`, made by `tools/gen_venice_models.py`) is used if that fails.
+- Left out because Codex cannot use them: models without tool calling, and Venice's encrypted `e2ee-*` models
+  (Venice does not allow those on the Responses API that Codex uses).
+- Each model's own reasoning levels and context size are used.
 - Your Venice account needs credit (USD or Diem). Without credit the connection test reports "balance is empty or too low".
 - It writes the same files as the Refuseless version (provider `moha`), so running one version replaces the other's settings.
 - Built from the same source with `/define:VENICE` (see `Brand` in `app/csharp/Engine.cs`).

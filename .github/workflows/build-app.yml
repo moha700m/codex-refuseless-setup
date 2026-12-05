@@ -47,7 +47,7 @@ jobs:
               /resource:app\csharp\ui.xaml,ui.xaml `
               /r:"$fw\WPF\PresentationFramework.dll" /r:"$fw\WPF\PresentationCore.dll" /r:"$fw\WPF\WindowsBase.dll" `
               /r:System.Xaml.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Drawing.dll `
-              /out:"dist\$($b.Out)" app\csharp\Engine.cs app\csharp\Program.cs app\csharp\AssemblyInfo.cs
+              /out:"dist\$($b.Out)" app\csharp\Engine.cs app\csharp\VeniceModels.cs app\csharp\Program.cs app\csharp\AssemblyInfo.cs
             if ($LASTEXITCODE -ne 0) { throw "csc failed for $($b.Out)" }
             $f = Get-Item "dist\$($b.Out)"
             $f | Select-Object Name, Length

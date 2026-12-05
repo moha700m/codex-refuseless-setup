@@ -31,16 +31,34 @@ namespace Agentsii
         public const string DefaultBaseUrl = "https://api.venice.ai/api/v1";
         public const string Slug = "codex-venice-setup";
         public const string AppTitle = "agentsii Codex Setup (Venice)";
-        public static readonly string[] Known = { "glm-5-3-flash-uncensored", "deepseek-v4-1-flash-uncensored", "z-ai-glm-5-3", "deepseek-v4-1-flash", "minimax-m3-1-flash" };
+        // Only uncensored / abliterated models (built-in list: VeniceModels.cs, from tools/gen_venice_models.py).
+        public static readonly bool OnlyUncensored = true;
+        public static readonly string[] Known = BakedModels.All.Select(b => b.Id).ToArray();
 #else
         public const string Name = "Refuseless";
         public const string Host = "api.refuseless.com";
         public const string DefaultBaseUrl = "https://api.refuseless.com/v1";
         public const string Slug = "codex-refuseless-setup";
         public const string AppTitle = "agentsii Codex Setup";
+        public static readonly bool OnlyUncensored = false;
         public static readonly string[] Known = { "glm-5.3-abliterated", "glm-5.3-flash-abliterated", "deepseek-v4.1-flash-abliterated", "deepseek-v4.1-flash-fast", "minimax-m3.1-flash" };
 #endif
         public static string Recommended { get { return Known[0]; } }
+
+        public static BakedModel Baked(string slug)
+        {
+            foreach (var b in BakedModels.All) if (b.Id == slug) return b;
+            return null;
+        }
+
+        // Context size to assume for a known model when the API did not report one.
+        public static double? KnownCtx(string slug)
+        {
+            var b = Baked(slug);
+            if (b != null && b.Ctx > 0) return b.Ctx;
+            if (BakedModels.All.Length == 0 && Known.Contains(slug)) return 1048576;
+            return null;
+        }
         public const string Description = "Connects the Codex app to " + Name + ". Paste your API key, choose a model, and it sets everything up.";
     }
 
@@ -63,6 +81,8 @@ namespace Agentsii
         public Dictionary<string, double> Ctx = new Dictionary<string, double>();
         // Reasoning efforts a model accepts, when the API reports them (Venice: model_spec.capabilities.reasoningEffortOptions).
         public Dictionary<string, List<string>> Efforts = new Dictionary<string, List<string>>();
+        // Short label shown under each model in the list (e.g. "Uncensored", "Abliterated").
+        public Dictionary<string, string> Notes = new Dictionary<string, string>();
         public string Message = "";
     }
 
@@ -918,7 +938,8 @@ namespace Agentsii
             var t2 = Json.Get(m, "object_type");
             if (t1 != null) type = t1.ToString(); else if (t2 != null) type = t2.ToString();
             if (type.Length > 0 && Regex.IsMatch(type, "(?i)embed|image|audio")) return false;
-            // Codex needs tool calling. Skip models the API says cannot call tools or are offline (Venice reports both).
+            // Codex needs tool calling and the Responses API. Skip models the API says are offline, cannot call tools,
+            // or are E2EE (Venice refuses E2EE models on /responses).
             var spec = Json.Get(m, "model_spec");
             if (spec != null)
             {
@@ -926,8 +947,28 @@ namespace Agentsii
                 var caps = Json.Get(spec, "capabilities");
                 var fc = Json.Get(caps, "supportsFunctionCalling");
                 if (fc is bool && !(bool)fc) return false;
+                var e2ee = Json.Get(caps, "supportsE2EE");
+                if (e2ee is bool && (bool)e2ee) return false;
             }
+            if (Brand.OnlyUncensored && UncensoredNote(m) == null) return false;
             return true;
+        }
+
+        // "Abliterated" / "Uncensored" when the model's id, name or description says so, else null.
+        static string UncensoredNote(object m)
+        {
+            var spec = Json.Get(m, "model_spec");
+            var blob = string.Join(" ", new[] { Json.Get(m, "id"), Json.Get(spec, "name"), Json.Get(spec, "description") }.Where(x => x != null).Select(x => x.ToString()));
+            if (Regex.IsMatch(blob, "(?i)abliterat")) return "Abliterated";
+            if (Regex.IsMatch(blob, "(?i)uncensor|heretic|unrestricted")) return "Uncensored";
+            return null;
+        }
+
+        public static Dictionary<string, string> BakedNotes()
+        {
+            var r = new Dictionary<string, string>();
+            foreach (var b in BakedModels.All) if (!string.IsNullOrEmpty(b.Note)) r[b.Id] = b.Note;
+            return r;
         }
 
         // Codex reasoning levels, in order. "none"/"minimal" are left out: Codex is set up with reasoning on.
@@ -995,6 +1036,8 @@ namespace Agentsii
                     if (ctx != null) res.Ctx[id] = ctx.Value;
                     var eff = EffortOptions(m);
                     if (eff.Count > 0) res.Efforts[id] = eff;
+                    var note = UncensoredNote(m);
+                    if (note != null && Brand.OnlyUncensored) res.Notes[id] = note;
                 }
             }
             if (models.Count > 0)
@@ -1004,11 +1047,17 @@ namespace Agentsii
             }
             else
             {
-                Explanation e = r.Status == 200 ? new Explanation { Kind = "other", Msg = "The model list came back empty." } : Explain(r);
+                Explanation e = r.Status == 200 ? new Explanation { Kind = "other", Msg = Brand.OnlyUncensored ? "no uncensored models were in the list" : "The model list came back empty." } : Explain(r);
                 if (e.Kind == "key") { res.KeyError = true; res.Message = e.Msg; return res; }
                 res.Ok = true;
                 res.Message = "Could not fetch the model list (" + e.Msg + "). Using the known list instead.";
                 models = Known.ToList();
+                foreach (var b in BakedModels.All)
+                {
+                    if (b.Ctx > 0) res.Ctx[b.Id] = b.Ctx;
+                    if (b.Efforts != null && b.Efforts.Length > 0) res.Efforts[b.Id] = b.Efforts.ToList();
+                }
+                foreach (var kv in BakedNotes()) res.Notes[kv.Key] = kv.Value;
             }
             var pref = Known.Where(k => models.Contains(k)).ToList();
             var rest = models.Where(m => !Known.Contains(m)).OrderBy(m => m, StringComparer.Ordinal).ToList();
@@ -1052,7 +1101,7 @@ namespace Agentsii
         {
             long cw = 131072;
             if (ctx != null && ctx.Value > 0) cw = (long)Math.Floor(ctx.Value);
-            else if (Known.Contains(slug)) cw = 1048576;
+            else if (Brand.KnownCtx(slug) != null) cw = (long)Math.Floor(Brand.KnownCtx(slug).Value);
             var d = new System.Collections.Specialized.OrderedDictionary();
             d["slug"] = slug;
             d["display_name"] = slug;
