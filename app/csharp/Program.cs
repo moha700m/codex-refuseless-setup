@@ -1,4 +1,4 @@
-// agentsii Codex Setup 2.1.0 -- entry point (GUI, or headless "--worker" mode used by the GUI and by tests)
+// agentsii Codex Setup 2.2.0 -- entry point (GUI, or headless "--worker" mode used by the GUI and by tests)
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -67,6 +67,22 @@ namespace Agentsii
             return 0;
         }
 
+        public static Dictionary<string, List<string>> EffortMap(object o)
+        {
+            var r = new Dictionary<string, List<string>>();
+            var d = o as IDictionary<string, object>;
+            if (d == null) return r;
+            foreach (var kv in d)
+            {
+                var en = kv.Value as System.Collections.IEnumerable;
+                if (en == null || kv.Value is string) continue;
+                var l = new List<string>();
+                foreach (var x in en) if (x != null) l.Add(x.ToString());
+                if (l.Count > 0) r[kv.Key] = l;
+            }
+            return r;
+        }
+
         static int RunWorker(string mode, string events, string modelsFile, string key)
         {
             Engine.LogCb = (l, m) => AddEvent(events, new Dictionary<string, object> { { "t", "log" }, { "level", l }, { "msg", m } });
@@ -75,10 +91,10 @@ namespace Agentsii
             {
                 if (mode == "fetch")
                 {
-                    var r = Engine.GetRefuselessModels(key);
+                    var r = Engine.GetModels(key);
                     AddEvent(events, new Dictionary<string, object> {
                         { "t", "result" }, { "kind", "fetch" }, { "ok", r.Ok }, { "keyError", r.KeyError }, { "fetched", r.Fetched },
-                        { "models", r.Models }, { "ctx", r.Ctx }, { "message", Engine.ProtectText(r.Message) } });
+                        { "models", r.Models }, { "ctx", r.Ctx }, { "efforts", r.Efforts }, { "notes", r.Notes }, { "message", Engine.ProtectText(r.Message) } });
                     return 0;
                 }
                 if (mode == "setup")
@@ -86,6 +102,7 @@ namespace Agentsii
                     string model = Environment.GetEnvironmentVariable("AGENTSII_MODEL");
                     var models = new List<string>();
                     var ctx = new Dictionary<string, double>();
+                    var efforts = new Dictionary<string, List<string>>();
                     if (!string.IsNullOrEmpty(modelsFile) && File.Exists(modelsFile))
                     {
                         var mj = Json.Parse(File.ReadAllText(modelsFile));
@@ -93,8 +110,9 @@ namespace Agentsii
                         if (ml != null) foreach (var m in ml) if (m != null) models.Add(m.ToString());
                         var cd = Json.Get(mj, "ctx") as IDictionary<string, object>;
                         if (cd != null) foreach (var kv in cd) { try { ctx[kv.Key] = Convert.ToDouble(kv.Value); } catch { } }
+                        efforts = EffortMap(Json.Get(mj, "efforts"));
                     }
-                    var s = Engine.Setup(key, model, models, ctx);
+                    var s = Engine.Setup(key, model, models, ctx, efforts);
                     AddEvent(events, new Dictionary<string, object> {
                         { "t", "result" }, { "kind", "setup" }, { "ok", s.Ok }, { "tested", s.Tested }, { "default", s.Default },
                         { "models", s.Models }, { "message", Engine.ProtectText(s.Message) } });
@@ -132,6 +150,8 @@ namespace Agentsii
         string key = "";
         List<string> models = new List<string>();
         Dictionary<string, double> ctx = new Dictionary<string, double>();
+        Dictionary<string, List<string>> efforts = new Dictionary<string, List<string>>();
+        Dictionary<string, string> notes = new Dictionary<string, string>();
         string chosen = "";
         Process worker;
         string events;
@@ -149,13 +169,15 @@ namespace Agentsii
         {
             using (var s = typeof(Gui).Assembly.GetManifestResourceStream("ui.xaml"))
                 Window = (Window)XamlReader.Load(s);
-            foreach (var n in new[] { "PageKey","PageModels","PageProgress","PageDone","KeyPwd","KeyTxt","BtnShow","BtnContinue","KeyError","KeyBox",
+            Window.Title = Brand.AppTitle;
+            foreach (var n in new[] { "KeySub","PageKey","PageModels","PageProgress","PageDone","KeyPwd","KeyTxt","BtnShow","BtnContinue","KeyError","KeyBox",
                 "ModelsSub","ModelsWarn","ModelsCount","ModelList","BtnSetup","BtnBackModels",
                 "ProgTitle","ProgSub","StepsPanel","LogScroll","LogText",
                 "DoneCircle","DoneTick","DoneBang","DoneTitle","DoneSub","DoneCard","DoneInfo","DoneHint","BtnDone","BtnRetry" })
             {
                 ui[n] = (FrameworkElement)Window.FindName(n);
             }
+            U<TextBlock>("KeySub").Text = "Connect the Codex app to " + Brand.Name + ". Paste your API key and we do the rest.";
             try
             {
                 var exe = Process.GetCurrentProcess().MainModule.FileName;
@@ -180,7 +202,7 @@ namespace Agentsii
             {
                 if (busy)
                 {
-                    var r = MessageBox.Show("Setup is still running. Close anyway?", "agentsii Codex Setup", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                    var r = MessageBox.Show("Setup is still running. Close anyway?", Brand.AppTitle, MessageBoxButton.YesNo, MessageBoxImage.Warning);
                     if (r != MessageBoxResult.Yes) { e.Cancel = true; return; }
                     try { if (worker != null && !worker.HasExited) worker.Kill(); } catch { }
                 }
@@ -191,12 +213,13 @@ namespace Agentsii
             {
                 Window.Topmost = true;
                 Window.WindowStartupLocation = WindowStartupLocation.Manual; Window.Left = 40; Window.Top = 10;
-                var demo = new[] { "glm-5.3-abliterated", "glm-5.3-flash-abliterated", "deepseek-v4.1-flash-abliterated", "deepseek-v4.1-flash-fast", "minimax-m3.1-flash" };
+                var demo = Brand.Known;
                 if (shot == "models")
                 {
-                    foreach (var m in demo) U<ListBox>("ModelList").Items.Add(new ModelItem { Name = m, Note = m == "glm-5.3-abliterated" ? "Recommended" : "Refuseless model" });
+                    notes = Engine.BakedNotes();
+                    foreach (var m in demo) U<ListBox>("ModelList").Items.Add(new ModelItem { Name = m, Note = NoteFor(m) });
                     U<ListBox>("ModelList").SelectedIndex = 0;
-                    U<TextBlock>("ModelsCount").Text = "5 available";
+                    U<TextBlock>("ModelsCount").Text = demo.Length + " available";
                     ShowPage("PageModels");
                 }
                 else if (shot == "progress")
@@ -214,7 +237,7 @@ namespace Agentsii
                 else if (shot == "done")
                 {
                     ShowDone(true, "You're all set", "Close the Codex app and open it again. Your models are in the model list.",
-                        new[] { new[] { "Default model", "glm-5.3-abliterated" }, new[] { "Models added", "5" }, new[] { "Provider", "moha (Refuseless)" }, new[] { "Connection test", "Passed" } });
+                        new[] { new[] { "Default model", Brand.Recommended }, new[] { "Models added", demo.Length.ToString() }, new[] { "Provider", "moha (" + Brand.Name + ")" }, new[] { "Connection test", "Passed" } });
                 }
             }
 
@@ -242,6 +265,14 @@ namespace Agentsii
                     Window.Top = Math.Max(wa.Top, wa.Bottom - Window.Height);
             }
             catch { }
+        }
+
+        string NoteFor(string m)
+        {
+            string n;
+            bool has = notes.TryGetValue(m, out n) && !string.IsNullOrEmpty(n);
+            if (m == Brand.Recommended) return has ? "Recommended - " + n.ToLowerInvariant() : "Recommended";
+            return has ? n : Brand.Name + " model";
         }
 
         static Brush Col(string hex) { return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); }
@@ -498,7 +529,7 @@ namespace Agentsii
             var k = KeyFromUi();
             ClearKeyError();
             if (k.Length == 0) { ShowKeyError("Please paste your API key."); return; }
-            if (k.Length < 8 || System.Text.RegularExpressions.Regex.IsMatch(k, @"\s")) { ShowKeyError("This does not look like a valid API key. Copy it again from Refuseless."); return; }
+            if (k.Length < 8 || System.Text.RegularExpressions.Regex.IsMatch(k, @"\s")) { ShowKeyError("This does not look like a valid API key. Copy it again from " + Brand.Name + "."); return; }
             key = k;
             Engine.AddSecret(k);
             U<Button>("BtnContinue").IsEnabled = false;
@@ -512,7 +543,7 @@ namespace Agentsii
             if (sel == null) return;
             chosen = sel.Name;
             var mf = System.IO.Path.Combine(Engine.TempDir, "agentsii-models-" + Guid.NewGuid().ToString("N") + ".json");
-            var o = new Dictionary<string, object> { { "models", models }, { "ctx", ctx } };
+            var o = new Dictionary<string, object> { { "models", models }, { "ctx", ctx }, { "efforts", efforts } };
             File.WriteAllText(mf, Json.Serialize(o), new UTF8Encoding(false));
             logLines.Clear(); U<TextBlock>("LogText").Text = "";
             U<TextBlock>("ProgTitle").Text = "Setting up Codex";
@@ -548,9 +579,13 @@ namespace Agentsii
                 ctx = new Dictionary<string, double>();
                 var cd = Json.Get(res, "ctx") as IDictionary<string, object>;
                 if (cd != null) foreach (var kv in cd) { try { ctx[kv.Key] = Convert.ToDouble(kv.Value); } catch { } }
+                efforts = Program.EffortMap(Json.Get(res, "efforts"));
+                notes = new Dictionary<string, string>();
+                var nd = Json.Get(res, "notes") as IDictionary<string, object>;
+                if (nd != null) foreach (var kv in nd) if (kv.Value != null) notes[kv.Key] = kv.Value.ToString();
                 var list = U<ListBox>("ModelList");
                 list.Items.Clear();
-                foreach (var m in models) list.Items.Add(new ModelItem { Name = m, Note = m == "glm-5.3-abliterated" ? "Recommended" : "Refuseless model" });
+                foreach (var m in models) list.Items.Add(new ModelItem { Name = m, Note = NoteFor(m) });
                 if (list.Items.Count > 0) list.SelectedIndex = 0;
                 U<TextBlock>("ModelsCount").Text = models.Count + " available";
                 if (!B(res, "fetched"))
@@ -570,7 +605,7 @@ namespace Agentsii
                     return;
                 }
                 var ms = StrList(Json.Get(res, "models"));
-                var rows = new List<string[]> { new[] { "Default model", S(res, "default") }, new[] { "Models added", ms.Count.ToString() }, new[] { "Provider", "moha (Refuseless)" } };
+                var rows = new List<string[]> { new[] { "Default model", S(res, "default") }, new[] { "Models added", ms.Count.ToString() }, new[] { "Provider", "moha (" + Brand.Name + ")" } };
                 if (B(res, "tested"))
                 {
                     rows.Add(new[] { "Connection test", "Passed" });

@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build exe (plain C#, .NET Framework 4.8 compiler)
+      - name: Build exes (plain C#, .NET Framework 4.8 compiler) -- Refuseless + Venice
         shell: powershell
         run: |
           $csc = Get-ChildItem "$env:WINDIR\Microsoft.NET\Framework64" -Directory -Filter "v4*" -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'csc.exe' } | Where-Object { Test-Path $_ } | Sort-Object | Select-Object -Last 1
@@ -35,36 +35,46 @@ jobs:
           $fw = Split-Path $csc
           if (-not (Test-Path "$fw\WPF\PresentationFramework.dll")) { $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319" }
           New-Item -ItemType Directory -Force dist | Out-Null
-          & $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /codepage:65001 `
-            /win32icon:app\csharp\agentsii.ico /win32manifest:app\csharp\app.manifest `
-            /resource:app\csharp\ui.xaml,ui.xaml `
-            /r:"$fw\WPF\PresentationFramework.dll" /r:"$fw\WPF\PresentationCore.dll" /r:"$fw\WPF\WindowsBase.dll" `
-            /r:System.Xaml.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Drawing.dll `
-            /out:dist\agentsii-Codex-Setup.exe app\csharp\Engine.cs app\csharp\Program.cs app\csharp\AssemblyInfo.cs
-          if ($LASTEXITCODE -ne 0) { throw "csc failed" }
-          $f = Get-Item dist\agentsii-Codex-Setup.exe
-          $f | Select-Object Name, Length
-          $f.VersionInfo | Format-List FileDescription, ProductName, CompanyName, LegalCopyright, FileVersion, ProductVersion
+          # Same source, two builds: default = Refuseless, /define:VENICE = Venice (https://venice.ai)
+          $builds = @(
+            @{ Out = 'agentsii-Codex-Setup.exe'; Defines = @() },
+            @{ Out = 'agentsii-Codex-Venice-Setup.exe'; Defines = @('/define:VENICE') }
+          )
+          foreach ($b in $builds) {
+            $defs = $b.Defines
+            & $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /codepage:65001 @defs `
+              /win32icon:app\csharp\agentsii.ico /win32manifest:app\csharp\app.manifest `
+              /resource:app\csharp\ui.xaml,ui.xaml `
+              /r:"$fw\WPF\PresentationFramework.dll" /r:"$fw\WPF\PresentationCore.dll" /r:"$fw\WPF\WindowsBase.dll" `
+              /r:System.Xaml.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Drawing.dll `
+              /out:"dist\$($b.Out)" app\csharp\Engine.cs app\csharp\VeniceModels.cs app\csharp\Program.cs app\csharp\AssemblyInfo.cs
+            if ($LASTEXITCODE -ne 0) { throw "csc failed for $($b.Out)" }
+            $f = Get-Item "dist\$($b.Out)"
+            $f | Select-Object Name, Length
+            $f.VersionInfo | Format-List FileDescription, ProductName, CompanyName, LegalCopyright, FileVersion, ProductVersion
+          }
 
       - name: Static checks (embedded PowerShell host? signature? Defender scan)
         shell: powershell
         run: |
-          $exe = (Resolve-Path dist\agentsii-Codex-Setup.exe).Path
-          $bytes = [IO.File]::ReadAllBytes($exe)
-          $ascii = [Text.Encoding]::ASCII.GetString($bytes)
-          $uni = [Text.Encoding]::Unicode.GetString($bytes)
-          foreach ($needle in 'System.Management.Automation', 'ps2exe', 'powershell.exe') {
-            $hit = $ascii.Contains($needle) -or $uni.Contains($needle)
-            "contains '$needle': $hit"
-          }
-          $sig = Get-AuthenticodeSignature $exe
-          "Authenticode status: $($sig.Status)"
           $mp = Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform" -Filter MpCmdRun.exe -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
           if (-not $mp) { $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
           "MpCmdRun: $mp"
           & $mp -SignatureUpdate 2>&1 | Select-Object -Last 2
-          & $mp -Scan -ScanType 3 -File $exe -DisableRemediation 2>&1
-          "Defender scan exit code: $LASTEXITCODE (0 = no threat found)"
+          foreach ($exe in (Get-ChildItem dist\*.exe | Select-Object -ExpandProperty FullName)) {
+            "===== $exe"
+            $bytes = [IO.File]::ReadAllBytes($exe)
+            $ascii = [Text.Encoding]::ASCII.GetString($bytes)
+            $uni = [Text.Encoding]::Unicode.GetString($bytes)
+            foreach ($needle in 'System.Management.Automation', 'ps2exe', 'powershell.exe') {
+              $hit = $ascii.Contains($needle) -or $uni.Contains($needle)
+              "contains '$needle': $hit"
+            }
+            $sig = Get-AuthenticodeSignature $exe
+            "Authenticode status: $($sig.Status)"
+            & $mp -Scan -ScanType 3 -File $exe -DisableRemediation 2>&1
+            "Defender scan exit code: $LASTEXITCODE (0 = no threat found)"
+          }
 
       - name: Compare with previous ps2exe build (v2.0.1) - Defender scan
         shell: powershell
@@ -82,7 +92,7 @@ jobs:
           & $mp -Scan -ScanType 3 -File "$PWD\compare\v2.0.1-ps2exe.exe" -DisableRemediation 2>&1
           "Defender scan (v2.0.1) exit code: $LASTEXITCODE (0 = no threat found)"
 
-      - name: Start mock Refuseless server
+      - name: Start mock API server
         shell: powershell
         run: |
           $env:MOCK_KEY = 'sk-test-123'
@@ -91,15 +101,10 @@ jobs:
           Start-Sleep 3
           (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:18080/v1/models -Headers @{Authorization='Bearer sk-test-123'}).StatusCode
 
-      - name: Headless worker test (fetch + setup) against mock
+      - name: Headless worker test (fetch + setup) against mock -- both builds
         shell: powershell
         run: |
-          $h = Join-Path $env:RUNNER_TEMP 'home1'
-          New-Item -ItemType Directory -Force $h | Out-Null
-          $env:USERPROFILE = $h; $env:HOME = $h
-          $env:CODEX_HOME = Join-Path $h '.codex'
           $env:MOHA_BASE_URL = 'http://127.0.0.1:18080/v1'
-          $exe = (Resolve-Path dist\agentsii-Codex-Setup.exe).Path
           $env:AGENTSII_NPM_TIMEOUT = '240'
           "node: $(node --version)  npm: $(npm --version)"
           function Run-Worker($argStr, $timeoutSec, $mode, $evFile, $modelsFile) {
@@ -117,6 +122,13 @@ jobs:
             return $p
           }
 
+          foreach ($t in @(@{ Exe = 'agentsii-Codex-Setup.exe'; Home = 'home1'; Brand = 'Refuseless' }, @{ Exe = 'agentsii-Codex-Venice-Setup.exe'; Home = 'home-venice'; Brand = 'Venice' })) {
+          "########## $($t.Exe)"
+          $h = Join-Path $env:RUNNER_TEMP $t.Home
+          New-Item -ItemType Directory -Force $h | Out-Null
+          $env:USERPROFILE = $h; $env:HOME = $h
+          $env:CODEX_HOME = Join-Path $h '.codex'
+          $exe = (Resolve-Path "dist\$($t.Exe)").Path
           $env:MOHA_SETUP_KEY = 'sk-test-123'
           $p = Run-Worker "--worker fetch --events `"$h\ev-fetch.jsonl`"" 120 'fetch' "$h\ev-fetch.jsonl"
           "fetch exit: $($p.ExitCode)"
@@ -143,21 +155,25 @@ jobs:
           $last = (Get-Content "$h\ev-setup.jsonl" | Where-Object { $_ -match '"t":"result"' } | Select-Object -Last 1)
           if ($last -notmatch '"ok":true') { throw "setup result not ok: $last" }
           if ($last -notmatch '"tested":true') { throw "setup tests did not pass: $last" }
-          'setup worker: OK'
+          if ($cfg -notmatch ('Codex on ' + $t.Brand)) { throw "config.toml was not written by the $($t.Brand) build" }
+          "setup worker ($($t.Brand)): OK"
+          }
 
 
       - name: Worker diagnostics
         if: always()
         shell: powershell
         run: |
-          $h = Join-Path $env:RUNNER_TEMP 'home1'
-          Get-ChildItem $h -Recurse -Force -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
+          New-Item -ItemType Directory -Force diag | Out-Null
+          foreach ($hn in 'home1', 'home-venice') {
+            $h = Join-Path $env:RUNNER_TEMP $hn
+            "########## $hn"
+            Get-ChildItem $h -Recurse -Force -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
+            foreach ($f in Get-ChildItem $h -Filter 'ev-*.jsonl' -ErrorAction SilentlyContinue) { "===== $($f.Name)"; Get-Content $f.FullName; Copy-Item $f.FullName "diag\$hn-$($f.Name)" -ErrorAction SilentlyContinue }
+          }
           Get-ChildItem ([IO.Path]::GetTempPath()) -Filter 'agentsii*' -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
-          foreach ($f in Get-ChildItem $h -Filter 'ev-*.jsonl' -ErrorAction SilentlyContinue) { "===== $($f.Name)"; Get-Content $f.FullName }
           if (Test-Path "$env:RUNNER_TEMP\mock.log") { "===== mock.log"; Get-Content "$env:RUNNER_TEMP\mock.log" }
           "===== processes"; Get-Process | Where-Object { $_.ProcessName -match 'agentsii|codex|node|npm' } | Select-Object Id, ProcessName, MainWindowTitle | Format-Table -AutoSize | Out-String -Width 300
-          New-Item -ItemType Directory -Force diag | Out-Null
-          Copy-Item "$h\ev-*.jsonl" diag -ErrorAction SilentlyContinue
 
       - name: GUI launch + screenshots
         if: always()
@@ -174,8 +190,9 @@ jobs:
             [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT r, int size);
           }
           '@
-          $exe = (Resolve-Path dist\agentsii-Codex-Setup.exe).Path
           New-Item -ItemType Directory -Force shots | Out-Null
+          foreach ($build in @(@{ Exe = 'agentsii-Codex-Setup.exe'; Tag = '' }, @{ Exe = 'agentsii-Codex-Venice-Setup.exe'; Tag = 'venice-' })) {
+          $exe = (Resolve-Path "dist\$($build.Exe)").Path
           foreach ($page in 'key','models','progress','done') {
             $env:AGENTSII_SCREENSHOT_PAGE = $page
             $p = Start-Process $exe -PassThru
@@ -188,7 +205,7 @@ jobs:
             $full = New-Object System.Drawing.Bitmap $b.Width, $b.Height
             $g = [System.Drawing.Graphics]::FromImage($full)
             $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-            $full.Save("$PWD\shots\screen-$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
+            $full.Save("$PWD\shots\$($build.Tag)screen-$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
             if ($hwnd -ne [IntPtr]::Zero) {
               $r = New-Object WinCap+RECT
               if ([WinCap]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16) -ne 0) { [void][WinCap]::GetWindowRect($hwnd, [ref]$r) }
@@ -198,32 +215,38 @@ jobs:
                 $x0 = [Math]::Max(0, $r.L); $y0 = [Math]::Max(0, $r.T)
                 $cw = [Math]::Min($r.R, $full.Width) - $x0; $ch = [Math]::Min($r.B, $full.Height) - $y0
                 $crop = $full.Clone((New-Object System.Drawing.Rectangle $x0, $y0, $cw, $ch), $full.PixelFormat)
-                $crop.Save("$PWD\shots\app-$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
+                $crop.Save("$PWD\shots\$($build.Tag)app-$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
                 # PrintWindow render (works even if covered)
                 $pw = New-Object System.Drawing.Bitmap $w, $hh
                 $pg = [System.Drawing.Graphics]::FromImage($pw)
                 $hdc = $pg.GetHdc()
                 [void][WinCap]::PrintWindow($hwnd, $hdc, 2)
                 $pg.ReleaseHdc($hdc)
-                $pw.Save("$PWD\shots\pw-$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
+                $pw.Save("$PWD\shots\$($build.Tag)pw-$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
               }
             }
             Stop-Process -Id $p.Id -Force
             Start-Sleep 1
+          }
           }
           Get-ChildItem shots
 
       - name: SHA-256 checksum
         shell: powershell
         run: |
-          $h = (Get-FileHash dist\agentsii-Codex-Setup.exe -Algorithm SHA256).Hash.ToLower()
-          [IO.File]::WriteAllText((Join-Path (Get-Location) 'dist\SHA256SUMS.txt'), "$h  agentsii-Codex-Setup.exe`n", (New-Object Text.UTF8Encoding $false))
+          $lines = foreach ($n in 'agentsii-Codex-Setup.exe', 'agentsii-Codex-Venice-Setup.exe') {
+            $h = (Get-FileHash "dist\$n" -Algorithm SHA256).Hash.ToLower()
+            "$h  $n"
+          }
+          [IO.File]::WriteAllText((Join-Path (Get-Location) 'dist\SHA256SUMS.txt'), (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
           Get-Content dist\SHA256SUMS.txt
 
       - name: Build provenance attestation (free for public repos)
         uses: actions/attest@v4
         with:
-          subject-path: dist/agentsii-Codex-Setup.exe
+          subject-path: |
+            dist/agentsii-Codex-Setup.exe
+            dist/agentsii-Codex-Venice-Setup.exe
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -231,6 +254,7 @@ jobs:
           name: agentsii-Codex-Setup-windows
           path: |
             dist/agentsii-Codex-Setup.exe
+            dist/agentsii-Codex-Venice-Setup.exe
             dist/SHA256SUMS.txt
             shots/*.png
             diag/*
