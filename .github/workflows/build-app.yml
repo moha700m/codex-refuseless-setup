@@ -212,6 +212,7 @@ jobs:
           if (-not (Test-Path "$h\.claude\settings.before-agentsii.json")) { throw 'no backup' }
           $d = Get-Content "$h\.claude\claude-desktop-refuseless.json" -Raw | ConvertFrom-Json
           if ($d.inferenceProvider -ne 'gateway' -or $d.inferenceGatewayBaseUrl -ne 'http://127.0.0.1:18080' -or @($d.inferenceModels).Count -ne 4) { throw 'desktop file wrong' }
+          if ($d.inferenceCredentialKind -ne 'static' -or @($d.inferenceModels | Where-Object { $_.behavesAs -ne 'claude-sonnet-5' }).Count -ne 0) { throw 'desktop file: credential kind or behavesAs missing' }
           if ($p.ExitCode -ne 0) { throw "setup exit $($p.ExitCode)" }
           $last = (Get-Content "$h\ev-setup.jsonl" | Where-Object { $_ -match '"t":"result"' } | Select-Object -Last 1)
           if ($last -notmatch '"ok":true') { throw "setup result not ok: $last" }

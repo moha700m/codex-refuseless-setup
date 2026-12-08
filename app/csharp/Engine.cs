@@ -1242,6 +1242,8 @@ namespace Agentsii
             return Math.Round(ctx / 1000.0).ToString(CultureInfo.InvariantCulture) + "K";
         }
 
+        const string DesktopBehavesAs = "claude-sonnet-5";
+
         static readonly Dictionary<string, string> AnthropicHeaders = new Dictionary<string, string> { { "anthropic-version", "2023-06-01" } };
 
         static System.Collections.Specialized.OrderedDictionary MessagesBody(string model, int maxTokens)
@@ -1385,6 +1387,9 @@ namespace Agentsii
                 var o = new System.Collections.Specialized.OrderedDictionary();
                 o["name"] = m;
                 o["labelOverride"] = m;
+                // Claude Desktop refuses gateway model names that don't look like Anthropic models unless the entry
+                // says which Claude model it stands in for (behavesAs). The request still carries the Refuseless ID.
+                o["behavesAs"] = DesktopBehavesAs;
                 if (m == chosen) o["anthropicFamilyTier"] = "sonnet";
                 else if (m == res.Fast) o["anthropicFamilyTier"] = "haiku";
                 im.Add(o);
