@@ -76,6 +76,7 @@ namespace Agentsii
         public string Default = "";
         public string Fast = "";
         public string DesktopFile = "";
+        public string Bridge = "";
         public List<string> Models = new List<string>();
     }
 
@@ -854,13 +855,14 @@ namespace Agentsii
 
         // ---------- HTTP (Refuseless) ----------
 
-        public static ApiResult InvokeApi(string method, string url, string key, string bodyJson, int timeoutSec, Dictionary<string, string> headers = null)
+        public static ApiResult InvokeApi(string method, string url, string key, string bodyJson, int timeoutSec, Dictionary<string, string> headers = null, bool direct = false)
         {
             var res = new ApiResult();
             HttpWebResponse resp = null;
             try
             {
                 var req = (HttpWebRequest)WebRequest.Create(url);
+                if (direct) req.Proxy = null; // the local bridge: never through a system proxy
                 req.Method = method;
                 req.UserAgent = UA;
                 req.Accept = "application/json";
@@ -1373,34 +1375,57 @@ namespace Agentsii
             picker["replaceBuiltInOptions"] = true;
             root["modelPicker"] = picker;
             WriteUtf8NoBom(file, Json.Pretty(root) + "\n");
+            return res;
+        }
 
-            // Claude Desktop (third-party inference, gateway). Imported once by the user from the Developer menu.
+        // Claude Desktop (third-party inference, gateway). Imported once by the user from the Developer menu.
+        // Claude Desktop only accepts model names that look like Anthropic models (claude-...) and rejects names
+        // containing glm, deepseek, kimi, qwen and the like. So each Refuseless model is listed under a Claude-style
+        // route name, and Claude Desktop talks to the local agentsii bridge, which swaps the real model ID back in.
+        // labelOverride is what the model menu shows.
+        public static string WriteDesktopFile(string key, List<string> models, string chosen, string fast, string baseUrl, Dictionary<string, string> routes)
+        {
             var desk = new System.Collections.Specialized.OrderedDictionary();
             desk["inferenceProvider"] = "gateway";
             desk["inferenceCredentialKind"] = "static"; // the window marks it required; without it the import still asks for it
-            desk["inferenceGatewayBaseUrl"] = ApiRoot;
+            desk["inferenceGatewayBaseUrl"] = baseUrl;
             desk["inferenceGatewayApiKey"] = key;
             desk["inferenceGatewayAuthScheme"] = "bearer";
             var im = new List<object>();
             foreach (var m in models)
             {
                 var o = new System.Collections.Specialized.OrderedDictionary();
-                o["name"] = m;
+                o["name"] = routes[m];
                 o["labelOverride"] = m;
-                // Claude Desktop refuses gateway model names that don't look like Anthropic models unless the entry
-                // says which Claude model it stands in for (behavesAs). The request still carries the Refuseless ID.
                 o["behavesAs"] = DesktopBehavesAs;
                 if (m == chosen) o["anthropicFamilyTier"] = "sonnet";
-                else if (m == res.Fast) o["anthropicFamilyTier"] = "haiku";
+                else if (m == fast) o["anthropicFamilyTier"] = "haiku";
                 im.Add(o);
             }
             desk["inferenceModels"] = im;
             desk["modelDiscoveryEnabled"] = false;
-            // Auto mode checks call claude-sonnet-5, which Refuseless does not serve.
+            // Auto mode's safety check would run on a Refuseless model instead of Claude: keep it off.
             desk["autoModeEnabled"] = false;
-            res.Desktop = Path.Combine(dir, "claude-desktop-refuseless.json");
-            WriteUtf8NoBom(res.Desktop, Json.Pretty(desk) + "\n");
-            return res;
+            var path = Path.Combine(ClaudeDir, "claude-desktop-refuseless.json");
+            WriteUtf8NoBom(path, Json.Pretty(desk) + "\n");
+            return path;
+        }
+
+        // Installs the local bridge for Claude Desktop and checks a real call through it. Returns the bridge URL.
+        static string SetupDesktopBridge(string key, List<string> models, string chosen, string fast, Features f, Dictionary<string, string> routes, out bool ok)
+        {
+            ok = false;
+            var bc = new BridgeConfig { Upstream = ApiRoot, Default = chosen, Fast = fast, DropThinking = !f.Thinking, DropEffort = !f.Effort };
+            foreach (var m in models) { bc.Routes[routes[m]] = m; bc.Labels[routes[m]] = m; }
+            string err;
+            var url = Bridge.Install(bc, out err);
+            if (err != null) { Log("warn", "Claude Desktop bridge: " + err); if (!IsWin) return url; }
+            if (!Bridge.WaitHealthy(bc.Port, 20)) { Log("warn", "The Claude Desktop bridge did not start (" + url + "). Claude Code is not affected."); return url; }
+            Log("ok", "Claude Desktop bridge is running on " + url + " (starts automatically when you sign in to Windows)");
+            var r = InvokeApi("POST", url + "/v1/messages", key, Json.Serialize(MessagesBody(routes[chosen], 512)), 120, AnthropicHeaders, true);
+            if (Ok2xx(r)) { ok = true; Log("ok", "Claude Desktop test: " + routes[chosen] + " -> " + chosen + " replied through the bridge"); }
+            else Log("warn", "Claude Desktop test through the bridge failed: " + Explain(r).Msg);
+            return url;
         }
 
         public static CheckResult ClaudeSelfTest(string model)
@@ -1423,20 +1448,19 @@ namespace Agentsii
             foreach (var r in w.Removed) Log("info", "Removed " + r + " from settings.json (it would bypass Refuseless).");
             Log("ok", "Wrote Claude Code settings (key included) to: " + w.Settings);
             Log("ok", "Added " + ordered.Count + " model(s) to the /model list. Default: " + chosen + ", background tasks: " + w.Fast);
-            Log("ok", "Wrote the Claude Desktop import file: " + w.Desktop);
             if (Env("ANTHROPIC_API_KEY").Length > 0 || Env("CLAUDE_CODE_USE_BEDROCK").Length > 0 || Env("CLAUDE_CODE_USE_VERTEX").Length > 0)
                 Log("warn", "ANTHROPIC_API_KEY or a cloud-provider variable is set in your Windows environment. settings.json now overrides what it can, but remove that variable if Claude Code still asks you to log in.");
             Progress("config", "done", chosen);
             result.Fast = w.Fast;
-            result.DesktopFile = w.Desktop;
 
             Progress("test", "running", "");
             Log("info", "Testing " + chosen + " (Anthropic Messages API)...");
             var t = TestMessages(key, chosen);
+            var f = new Features();
             if (t.Ok)
             {
                 Log("ok", "Refuseless replied on " + chosen);
-                var f = ProbeFeatures(key, chosen);
+                f = ProbeFeatures(key, chosen);
                 if (!f.Thinking || !f.Effort)
                 {
                     if (!f.Thinking) Log("warn", "Refuseless rejected Claude Code's reasoning setting for this model. Turned it off (CLAUDE_CODE_DISABLE_THINKING).");
@@ -1445,6 +1469,15 @@ namespace Agentsii
                 }
             }
             else Log("warn", "Test call failed: " + t.Msg);
+
+            // Claude Desktop: local bridge + import file
+            var routes = Bridge.MakeRoutes(ordered);
+            bool bridgeOk;
+            var bridgeUrl = SetupDesktopBridge(key, ordered, chosen, w.Fast, f, routes, out bridgeOk);
+            result.DesktopFile = WriteDesktopFile(key, ordered, chosen, w.Fast, bridgeUrl, routes);
+            if (bridgeOk) result.Bridge = bridgeUrl;
+            Log("ok", "Wrote the Claude Desktop import file: " + result.DesktopFile);
+
             Log("info", "Testing Claude Code itself...");
             var c = ClaudeSelfTest(chosen);
             if (c.Ok) Log("ok", c.Msg); else Log("warn", c.Msg);

@@ -13,6 +13,9 @@ MODE = os.environ.get("MOCK_MODE", "ok")  # ok | cf403 | nomodels
 LOG = os.environ.get("MOCK_LOG", "/tmp/mock_requests.log")
 MODELS = ["glm-5.3-abliterated", "glm-5.3-flash-abliterated", "deepseek-v4.1-flash-abliterated",
           "deepseek-v4.1-flash-fast", "minimax-m3.1-flash", "new-model-x.1"]
+# like Refuseless: most models take only low/high/max
+def efforts(m):
+    return ["off", "low", "medium", "high", "xhigh", "max"] if m == "new-model-x.1" else ["low", "high", "max"]
 
 def summ(b):
     try:
@@ -55,7 +58,7 @@ class H(BaseHTTPRequestHandler):
         if urlsplit(self.path).path.rstrip("/") == "/v1/models":
             if not self.authed(): return
             if MODE == "nomodels": return self.send(500, {"error": {"message": "boom"}})
-            return self.send(200, {"object": "list", "data": [{"id": m, "object": "model", "owned_by": "refuseless", "context_length": 200000 if m == "new-model-x.1" else None} for m in MODELS]})
+            return self.send(200, {"object": "list", "data": [{"id": m, "object": "model", "owned_by": "refuseless", "context_length": 200000 if m == "new-model-x.1" else None, "reasoning_efforts": efforts(m)} for m in MODELS]})
         self.send(404, {"error": {"message": "not found"}})
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -111,8 +114,8 @@ class H(BaseHTTPRequestHandler):
             if th.get("type") not in ("adaptive", "enabled", "disabled"):
                 return self.aerr(400, "invalid_request_error", f"thinking.type: unsupported value {th.get('type')}")
         eff = (body.get("output_config") or {}).get("effort")
-        if eff not in (None, "low", "medium", "high", "xhigh", "max"):
-            return self.aerr(400, "invalid_request_error", f"output_config.effort: unsupported value {eff}")
+        if eff is not None and eff not in efforts(model):
+            return self.aerr(400, "invalid_request_error", f"output_config.effort: {model} does not support {eff}")
         mid = f"msg_{int(time.time()*1000)}"
         usage = {"input_tokens": 10, "output_tokens": 1, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
         if not body.get("stream"):

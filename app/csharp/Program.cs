@@ -49,6 +49,8 @@ namespace Agentsii
         public static int Main(string[] args)
         {
             Engine.Init();
+            if (args.Contains("--bridge")) return Bridge.Run();          // the local relay for Claude Desktop
+            if (args.Contains("--remove-bridge")) return Bridge.Remove(); // stop it and remove it from sign-in
             string mode = ArgValue(args, "--worker");
             if (mode == null) mode = Environment.GetEnvironmentVariable("AGENTSII_WORKER");
             if (!string.IsNullOrEmpty(mode))
@@ -97,7 +99,7 @@ namespace Agentsii
                     var s = Engine.Setup(key, model, models, ctx);
                     AddEvent(events, new Dictionary<string, object> {
                         { "t", "result" }, { "kind", "setup" }, { "ok", s.Ok }, { "tested", s.Tested }, { "default", s.Default },
-                        { "fast", s.Fast }, { "desktop", s.DesktopFile }, { "models", s.Models }, { "message", Engine.ProtectText(s.Message) } });
+                        { "fast", s.Fast }, { "desktop", s.DesktopFile }, { "bridge", s.Bridge }, { "models", s.Models }, { "message", Engine.ProtectText(s.Message) } });
                     return 0;
                 }
                 AddEvent(events, new Dictionary<string, object> { { "t", "result" }, { "kind", mode }, { "ok", false }, { "message", "Unknown worker mode." } });
@@ -246,7 +248,7 @@ namespace Agentsii
                 {
                     desktopFile = System.IO.Path.Combine(Engine.ClaudeDir, "claude-desktop-refuseless.json");
                     ShowDone(true, "You're all set", ClaudeDoneSub,
-                        new[] { new[] { "Default model", "glm-5.3-abliterated" }, new[] { "Models added", "10" }, new[] { "Background model", "deepseek-v4.1-flash-abliterated-fast" }, new[] { "Connection test", "Passed" } });
+                        new[] { new[] { "Default model", "glm-5.3-abliterated" }, new[] { "Models added", "10" }, new[] { "Background model", "deepseek-v4.1-flash-abliterated-fast" }, new[] { "Claude Desktop", "Bridge running" }, new[] { "Connection test", "Passed" } });
                 }
                 else if (shot == "done")
                 {
@@ -610,7 +612,8 @@ namespace Agentsii
                 if (Brand.Claude)
                 {
                     desktopFile = S(res, "desktop");
-                    var crows = new List<string[]> { new[] { "Default model", S(res, "default") }, new[] { "Models added", ms.Count.ToString() }, new[] { "Background model", S(res, "fast") } };
+                    var crows = new List<string[]> { new[] { "Default model", S(res, "default") }, new[] { "Models added", ms.Count.ToString() }, new[] { "Background model", S(res, "fast") },
+                        new[] { "Claude Desktop", S(res, "bridge").Length > 0 ? "Bridge running" : "Bridge not running (see log)" } };
                     if (B(res, "tested"))
                     {
                         crows.Add(new[] { "Connection test", "Passed" });

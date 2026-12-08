@@ -40,8 +40,22 @@ What it does:
 3. Tests the key on `POST /v1/messages`. If Refuseless rejects Claude Code's reasoning or effort fields for your model,
    setup turns them off (`CLAUDE_CODE_DISABLE_THINKING`, `CLAUDE_CODE_EFFORT_LEVEL=auto`). It then runs
    `claude -p "Reply with exactly: OK"` as a real end-to-end test.
-4. Writes `~/.claude/claude-desktop-refuseless.json` for the Claude desktop app (third-party inference, gateway mode).
-   To use it in the Claude desktop app:
+4. Sets up the **Claude desktop app** (third-party inference, gateway mode).
+   Claude Desktop only accepts model names that look like Anthropic models (`claude-...`) and rejects names such as
+   glm, deepseek, kimi or qwen. So setup installs a small local bridge and lists each Refuseless model under a
+   Claude-style alias:
+   - `%LOCALAPPDATA%\agentsii\agentsii-bridge.exe` (a copy of this app, run with `--bridge`) listens on
+     `127.0.0.1:47821` only. It starts when you sign in to Windows (`HKCU\...\Run`, entry "agentsii Claude bridge";
+     no admin rights).
+   - Each model gets a fixed alias such as `claude-sonnet-agentsii-6435`. The model menu shows the real name
+     (`labelOverride`). For each request, the bridge puts the real Refuseless model ID back and forwards it to
+     `api.refuseless.com`. It also changes an effort level the model doesn't support to the nearest one it does.
+   - The bridge stores no key. Claude Desktop sends your key with each request and the bridge passes it on.
+     It logs request lines (no content) to `%LOCALAPPDATA%\agentsii\bridge.log`.
+   - To remove it, run `agentsii-Claude-Setup.exe --remove-bridge`.
+
+   Setup writes `~/.claude/claude-desktop-refuseless.json` (gateway URL `http://127.0.0.1:47821`, your key, the aliases).
+   Import it once in the Claude desktop app:
    1. **Help > Troubleshooting > Enable Developer Mode**
    2. **Developer > Configure Third-Party Inference**
    3. Open the configuration picker (top right) and choose **Import configuration...**
@@ -57,7 +71,8 @@ Good to know:
   run the setup again.
 - Claude Code may show a note that it doesn't recognize the model and assumes a 1M-token context window. That is expected,
   and Refuseless models do have a 1M window.
-- Auto mode is turned off in the desktop file, because its safety check calls `claude-sonnet-5`, which Refuseless doesn't serve.
+- Auto mode is turned off in the desktop file, because its safety check would run on a Refuseless model instead of Claude.
+- Claude Code (the terminal) talks to Refuseless directly and doesn't need the bridge.
 - Your key is stored in `~/.claude/settings.json` (and in the desktop import file). It is never written to the log.
 
 ## Is it safe? How to verify your download

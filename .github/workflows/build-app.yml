@@ -47,7 +47,7 @@ jobs:
               /resource:app\csharp\ui.xaml,ui.xaml `
               /r:"$fw\WPF\PresentationFramework.dll" /r:"$fw\WPF\PresentationCore.dll" /r:"$fw\WPF\WindowsBase.dll" `
               /r:System.Xaml.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Drawing.dll `
-              /out:"dist\$($b.Out)" app\csharp\Engine.cs app\csharp\Program.cs app\csharp\AssemblyInfo.cs
+              /out:"dist\$($b.Out)" app\csharp\Engine.cs app\csharp\Bridge.cs app\csharp\Program.cs app\csharp\AssemblyInfo.cs
             if ($LASTEXITCODE -ne 0) { throw "csc failed for $($b.Out)" }
             $f = Get-Item "dist\$($b.Out)"
             $f | Select-Object Name, Length
@@ -164,6 +164,7 @@ jobs:
           New-Item -ItemType Directory -Force "$h\.claude" | Out-Null
           $env:USERPROFILE = $h; $env:HOME = $h
           $env:MOHA_BASE_URL = 'http://127.0.0.1:18080/v1'
+          $env:AGENTSII_BRIDGE_PORT = '18181'
           $exe = (Resolve-Path dist\agentsii-Claude-Setup.exe).Path
           $env:AGENTSII_NPM_TIMEOUT = '300'
           "node: $(node --version)  npm: $(npm --version)"
@@ -211,13 +212,54 @@ jobs:
           if (@($j.modelPicker.options).Count -ne 4 -or -not $j.modelPicker.replaceBuiltInOptions) { throw 'modelPicker wrong' }
           if (-not (Test-Path "$h\.claude\settings.before-agentsii.json")) { throw 'no backup' }
           $d = Get-Content "$h\.claude\claude-desktop-refuseless.json" -Raw | ConvertFrom-Json
-          if ($d.inferenceProvider -ne 'gateway' -or $d.inferenceGatewayBaseUrl -ne 'http://127.0.0.1:18080' -or @($d.inferenceModels).Count -ne 4) { throw 'desktop file wrong' }
+          if ($d.inferenceProvider -ne 'gateway' -or $d.inferenceGatewayBaseUrl -ne 'http://127.0.0.1:18181' -or @($d.inferenceModels).Count -ne 4) { throw 'desktop file wrong' }
           if ($d.inferenceCredentialKind -ne 'static' -or @($d.inferenceModels | Where-Object { $_.behavesAs -ne 'claude-sonnet-5' }).Count -ne 0) { throw 'desktop file: credential kind or behavesAs missing' }
+          # Claude Desktop rejects non-Claude names: every route must be a versionless claude-sonnet alias
+          if (@($d.inferenceModels | Where-Object { $_.name -notmatch '^claude-sonnet-agentsii-\d{4}$' }).Count -ne 0) { throw 'desktop file: model names are not Claude-style aliases' }
+          $chosenRoute = @($d.inferenceModels | Where-Object { $_.labelOverride -eq 'deepseek-v4.1-flash-fast' })[0].name
+          if (-not $chosenRoute -or @($d.inferenceModels)[0].name -ne $chosenRoute) { throw 'desktop file: chosen model not first' }
           if ($p.ExitCode -ne 0) { throw "setup exit $($p.ExitCode)" }
           $last = (Get-Content "$h\ev-setup.jsonl" | Where-Object { $_ -match '"t":"result"' } | Select-Object -Last 1)
           if ($last -notmatch '"ok":true') { throw "setup result not ok: $last" }
           if ($last -notmatch '"tested":true') { throw "setup tests did not pass: $last" }
+          if ($last -notmatch '"bridge":"http://127.0.0.1:18181"') { throw "bridge not reported as working: $last" }
           'Claude setup worker: OK'
+
+          # ---- the Claude Desktop bridge ----
+          $bd = Join-Path $env:LOCALAPPDATA 'agentsii'
+          "---- bridge.json"; Get-Content "$bd\bridge.json"
+          if ((Get-Content "$bd\bridge.json" -Raw) -match 'sk-test-123') { throw 'key stored in bridge.json' }
+          if (-not (Test-Path "$bd\agentsii-bridge.exe")) { throw 'bridge exe not installed' }
+          if (Get-Item "$bd\agentsii-bridge.exe" -Stream Zone.Identifier -ErrorAction SilentlyContinue) { throw 'bridge exe carries a download mark' }
+          $run = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).'agentsii Claude bridge'
+          "Run entry: $run"
+          if ($run -notmatch 'agentsii-bridge\.exe" --bridge$') { throw 'bridge not set to start at sign-in' }
+          if (-not (Get-Process agentsii-bridge -ErrorAction SilentlyContinue)) { throw 'bridge process not running' }
+          $health = Invoke-RestMethod http://127.0.0.1:18181/agentsii/health
+          if (-not $health.ok -or $health.models -ne 4) { throw "bridge health wrong: $($health | ConvertTo-Json -Compress)" }
+          $hdr = @{ Authorization = 'Bearer sk-test-123'; 'anthropic-version' = '2023-06-01' }
+          # effort "medium" is rejected by the mock for this model; the bridge must lift it to "high"
+          $body = @{ model = $chosenRoute; max_tokens = 64; output_config = @{ effort = 'medium' }; messages = @(@{ role = 'user'; content = 'hi' }) } | ConvertTo-Json -Depth 5 -Compress
+          $r = Invoke-WebRequest -UseBasicParsing -Method Post http://127.0.0.1:18181/v1/messages -Headers $hdr -ContentType 'application/json' -Body $body
+          "bridge non-stream: $($r.StatusCode) $($r.Content)"
+          if (($r.Content | ConvertFrom-Json).model -ne 'deepseek-v4.1-flash-fast') { throw 'bridge did not map the route to the real model' }
+          $body = @{ model = $chosenRoute; max_tokens = 64; stream = $true; messages = @(@{ role = 'user'; content = 'hi' }) } | ConvertTo-Json -Depth 5 -Compress
+          $r = Invoke-WebRequest -UseBasicParsing -Method Post 'http://127.0.0.1:18181/v1/messages?beta=true' -Headers $hdr -ContentType 'application/json' -Body $body
+          if ($r.Content -notmatch 'message_stop' -or $r.Content -notmatch '"text": "OK"') { throw "bridge stream wrong: $($r.Content)" }
+          'bridge stream: OK'
+          $code = 0
+          try { Invoke-WebRequest -UseBasicParsing -Method Post http://127.0.0.1:18181/v1/messages -Headers @{ Authorization = 'Bearer wrong' } -ContentType 'application/json' -Body $body | Out-Null } catch { $code = [int]$_.Exception.Response.StatusCode }
+          if ($code -ne 401) { throw "bridge should pass the 401 through, got $code" }
+          "---- bridge.log"; Get-Content "$bd\bridge.log"
+          if ((Get-Content "$bd\bridge.log" -Raw) -match 'sk-test-123') { throw 'key in bridge.log' }
+
+          # --remove-bridge stops it and removes it from sign-in
+          $p = Start-Process $exe -ArgumentList '--remove-bridge' -PassThru -Wait
+          Start-Sleep 1
+          if (Get-Process agentsii-bridge -ErrorAction SilentlyContinue) { throw 'bridge still running after --remove-bridge' }
+          if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).'agentsii Claude bridge') { throw 'Run entry still there' }
+          if (Test-Path $bd) { throw 'bridge folder still there' }
+          'Claude Desktop bridge: OK'
 
 
       - name: Worker diagnostics
@@ -233,6 +275,7 @@ jobs:
           }
           Get-ChildItem ([IO.Path]::GetTempPath()) -Filter 'agentsii*' -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
           if (Test-Path "$env:RUNNER_TEMP\mock.log") { "===== mock.log"; Get-Content "$env:RUNNER_TEMP\mock.log"; Copy-Item "$env:RUNNER_TEMP\mock.log" diag -ErrorAction SilentlyContinue }
+          foreach ($f in 'bridge.json', 'bridge.log') { $bf = Join-Path $env:LOCALAPPDATA "agentsii\$f"; if (Test-Path $bf) { "===== $f"; Get-Content $bf } }
           "===== processes"; Get-Process | Where-Object { $_.ProcessName -match 'agentsii|codex|claude|node|npm' } | Select-Object Id, ProcessName, MainWindowTitle | Format-Table -AutoSize | Out-String -Width 300
 
       - name: GUI launch + screenshots
