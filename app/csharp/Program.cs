@@ -1,4 +1,4 @@
-// agentsii Codex Setup 2.1.0 -- entry point (GUI, or headless "--worker" mode used by the GUI and by tests)
+// agentsii Codex / Claude Setup 2.2.0 -- entry point (GUI, or headless "--worker" mode used by the GUI and by tests)
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -97,7 +97,7 @@ namespace Agentsii
                     var s = Engine.Setup(key, model, models, ctx);
                     AddEvent(events, new Dictionary<string, object> {
                         { "t", "result" }, { "kind", "setup" }, { "ok", s.Ok }, { "tested", s.Tested }, { "default", s.Default },
-                        { "models", s.Models }, { "message", Engine.ProtectText(s.Message) } });
+                        { "fast", s.Fast }, { "desktop", s.DesktopFile }, { "models", s.Models }, { "message", Engine.ProtectText(s.Message) } });
                     return 0;
                 }
                 AddEvent(events, new Dictionary<string, object> { { "t", "result" }, { "kind", mode }, { "ok", false }, { "message", "Unknown worker mode." } });
@@ -142,6 +142,16 @@ namespace Agentsii
         readonly DispatcherTimer timer = new DispatcherTimer();
         Dictionary<string, object> pendingResult;
         bool busy;
+        string desktopFile = "";
+
+        static string[,] StepList()
+        {
+            if (Brand.Claude) return new[,] { { "node", "Node.js" }, { "claude", "Claude Code" }, { "config", "Claude settings" }, { "test", "Connection test" } };
+            return new[,] { { "node", "Node.js" }, { "codex", "Codex CLI" }, { "config", "Codex settings" }, { "test", "Connection test" } };
+        }
+
+        const string ClaudeDoneSub = "Open a new terminal and run claude. Your models are in /model. For the Claude desktop app, import the file below once.";
+        const string ClaudeDoneHint = "Claude desktop app: Help > Troubleshooting > Enable Developer Mode, then Developer > Configure Third-Party Inference > Import configuration. Pick the file, click Apply Changes, then Relaunch now.";
 
         T U<T>(string name) where T : class { return ui[name] as T; }
 
@@ -152,7 +162,8 @@ namespace Agentsii
             foreach (var n in new[] { "PageKey","PageModels","PageProgress","PageDone","KeyPwd","KeyTxt","BtnShow","BtnContinue","KeyError","KeyBox",
                 "ModelsSub","ModelsWarn","ModelsCount","ModelList","BtnSetup","BtnBackModels",
                 "ProgTitle","ProgSub","StepsPanel","LogScroll","LogText",
-                "DoneCircle","DoneTick","DoneBang","DoneTitle","DoneSub","DoneCard","DoneInfo","DoneHint","BtnDone","BtnRetry" })
+                "DoneCircle","DoneTick","DoneBang","DoneTitle","DoneSub","DoneCard","DoneInfo","DoneHint","BtnDone","BtnRetry",
+                "KeyTitle","KeySub","BtnDesktop" })
             {
                 ui[n] = (FrameworkElement)Window.FindName(n);
             }
@@ -163,6 +174,17 @@ namespace Agentsii
                 if (ico != null) Window.Icon = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(ico.Handle, Int32Rect.Empty, System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
             }
             catch { }
+
+            Window.Title = Brand.AppName;
+            if (Brand.Claude)
+            {
+                U<TextBlock>("KeyTitle").Text = "Claude Setup";
+                U<TextBlock>("KeySub").Text = "Use Refuseless models in Claude Code. Paste your API key and we do the rest.";
+                U<TextBlock>("ModelsSub").Text = "This becomes the default. All models stay available in Claude Code (/model).";
+                U<Button>("BtnSetup").Content = "Set up Claude";
+                U<TextBlock>("ProgTitle").Text = "Setting up Claude Code";
+                U<TextBlock>("DoneHint").Text = ClaudeDoneHint;
+            }
 
             timer.Interval = TimeSpan.FromMilliseconds(350);
             timer.Tick += TimerTick;
@@ -175,12 +197,13 @@ namespace Agentsii
             U<Button>("BtnSetup").Click += (s, e) => StartSetup();
             U<Button>("BtnDone").Click += (s, e) => Window.Close();
             U<Button>("BtnRetry").Click += (s, e) => { ShowPage("PageKey"); ClearKeyError(); };
+            U<Button>("BtnDesktop").Click += (s, e) => ShowDesktopFile();
 
             Window.Closing += (s, e) =>
             {
                 if (busy)
                 {
-                    var r = MessageBox.Show("Setup is still running. Close anyway?", "agentsii Codex Setup", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                    var r = MessageBox.Show("Setup is still running. Close anyway?", Brand.AppName, MessageBoxButton.YesNo, MessageBoxImage.Warning);
                     if (r != MessageBoxResult.Yes) { e.Cancel = true; return; }
                     try { if (worker != null && !worker.HasExited) worker.Kill(); } catch { }
                 }
@@ -201,15 +224,22 @@ namespace Agentsii
                 }
                 else if (shot == "progress")
                 {
-                    BuildSteps(new[,] { { "node", "Node.js" }, { "codex", "Codex CLI" }, { "config", "Codex settings" }, { "test", "Connection test" } });
+                    BuildSteps(StepList());
                     SetStep("node", "done", "v22.12.0");
-                    SetStep("codex", "running", "");
+                    SetStep(Brand.CliId, "running", "");
                     ShowPage("PageProgress");
+                    string pkg = Brand.Claude ? "@anthropic-ai%2fclaude-code" : "@openai%2fcodex";
                     foreach (var l in new[] {
-                        new[] { "ok", "Node.js is installed (v22.12.0)" }, new[] { "info", "Installing Codex CLI..." },
+                        new[] { "ok", "Node.js is installed (v22.12.0)" }, new[] { "info", "Installing " + (Brand.Claude ? "Claude Code" : "Codex CLI") + "..." },
                         new[] { "info", "This can take 1-3 minutes, please wait..." },
-                        new[] { "dim", "   npm http fetch GET 200 https://registry.npmjs.org/@openai%2fcodex 412ms" },
-                        new[] { "dim", "   npm http fetch GET 200 https://registry.npmjs.org/@openai%2fcodex-win32-x64 980ms" } }) AddLogLine(l[0], l[1]);
+                        new[] { "dim", "   npm http fetch GET 200 https://registry.npmjs.org/" + pkg + " 412ms" },
+                        new[] { "dim", "   npm http fetch GET 200 https://registry.npmjs.org/" + pkg + "-win32-x64 980ms" } }) AddLogLine(l[0], l[1]);
+                }
+                else if (shot == "done" && Brand.Claude)
+                {
+                    desktopFile = System.IO.Path.Combine(Engine.ClaudeDir, "claude-desktop-refuseless.json");
+                    ShowDone(true, "You're all set", ClaudeDoneSub,
+                        new[] { new[] { "Default model", "glm-5.3-abliterated" }, new[] { "Models added", "10" }, new[] { "Background model", "deepseek-v4.1-flash-abliterated-fast" }, new[] { "Connection test", "Passed" } });
                 }
                 else if (shot == "done")
                 {
@@ -515,9 +545,9 @@ namespace Agentsii
             var o = new Dictionary<string, object> { { "models", models }, { "ctx", ctx } };
             File.WriteAllText(mf, Json.Serialize(o), new UTF8Encoding(false));
             logLines.Clear(); U<TextBlock>("LogText").Text = "";
-            U<TextBlock>("ProgTitle").Text = "Setting up Codex";
+            U<TextBlock>("ProgTitle").Text = Brand.Claude ? "Setting up Claude Code" : "Setting up Codex";
             U<TextBlock>("ProgSub").Text = "Please keep this window open. Installing can take a few minutes.";
-            BuildSteps(new[,] { { "node", "Node.js" }, { "codex", "Codex CLI" }, { "config", "Codex settings" }, { "test", "Connection test" } });
+            BuildSteps(StepList());
             ShowPage("PageProgress");
             AddLogLine("info", "Default model: " + chosen);
             StartWorkerJob("setup", chosen, mf);
@@ -570,6 +600,22 @@ namespace Agentsii
                     return;
                 }
                 var ms = StrList(Json.Get(res, "models"));
+                if (Brand.Claude)
+                {
+                    desktopFile = S(res, "desktop");
+                    var crows = new List<string[]> { new[] { "Default model", S(res, "default") }, new[] { "Models added", ms.Count.ToString() }, new[] { "Background model", S(res, "fast") } };
+                    if (B(res, "tested"))
+                    {
+                        crows.Add(new[] { "Connection test", "Passed" });
+                        ShowDone(true, "You're all set", ClaudeDoneSub, crows.ToArray());
+                    }
+                    else
+                    {
+                        crows.Add(new[] { "Connection test", "Needs attention" });
+                        ShowDone(false, "Almost done", "Settings were saved. " + S(res, "message"), crows.ToArray());
+                    }
+                    return;
+                }
                 var rows = new List<string[]> { new[] { "Default model", S(res, "default") }, new[] { "Models added", ms.Count.ToString() }, new[] { "Provider", "moha (Refuseless)" } };
                 if (B(res, "tested"))
                 {
@@ -582,6 +628,18 @@ namespace Agentsii
                     ShowDone(false, "Almost done", "Settings were saved. " + S(res, "message"), rows.ToArray());
                 }
             }
+        }
+
+        void ShowDesktopFile()
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(desktopFile) && File.Exists(desktopFile))
+                    Process.Start("explorer.exe", "/select,\"" + desktopFile + "\"");
+                else if (Directory.Exists(Engine.ClaudeDir))
+                    Process.Start("explorer.exe", "\"" + Engine.ClaudeDir + "\"");
+            }
+            catch { }
         }
 
         UIElement NewInfoRow(string label, string value, bool last)
@@ -614,13 +672,17 @@ namespace Agentsii
                 U<System.Windows.Shapes.Path>("DoneTick").Visibility = Visibility.Visible; U<TextBlock>("DoneBang").Visibility = Visibility.Collapsed;
                 U<Button>("BtnRetry").Visibility = Visibility.Collapsed;
                 U<TextBlock>("DoneHint").Visibility = Visibility.Visible;
+                U<Button>("BtnDesktop").Visibility = Brand.Claude && !string.IsNullOrEmpty(desktopFile) ? Visibility.Visible : Visibility.Collapsed;
             }
             else
             {
                 U<Ellipse>("DoneCircle").Fill = Col("#FF9F0A");
                 U<System.Windows.Shapes.Path>("DoneTick").Visibility = Visibility.Collapsed; U<TextBlock>("DoneBang").Visibility = Visibility.Visible;
                 U<Button>("BtnRetry").Visibility = Visibility.Visible;
-                U<TextBlock>("DoneHint").Visibility = Visibility.Collapsed;
+                // Settings may already be written: still offer the Claude Desktop file and how to import it.
+                bool desk = Brand.Claude && !string.IsNullOrEmpty(desktopFile) && File.Exists(desktopFile);
+                U<TextBlock>("DoneHint").Visibility = desk ? Visibility.Visible : Visibility.Collapsed;
+                U<Button>("BtnDesktop").Visibility = desk ? Visibility.Visible : Visibility.Collapsed;
             }
         }
     }

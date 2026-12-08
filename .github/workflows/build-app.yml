@@ -1,4 +1,4 @@
-name: Build agentsii Codex Setup app
+name: Build agentsii Codex + Claude Setup apps
 
 on:
   workflow_dispatch:
@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build exe (plain C#, .NET Framework 4.8 compiler)
+      - name: Build exes (plain C#, .NET Framework 4.8 compiler) -- Codex + Claude
         shell: powershell
         run: |
           $csc = Get-ChildItem "$env:WINDIR\Microsoft.NET\Framework64" -Directory -Filter "v4*" -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'csc.exe' } | Where-Object { Test-Path $_ } | Sort-Object | Select-Object -Last 1
@@ -35,36 +35,48 @@ jobs:
           $fw = Split-Path $csc
           if (-not (Test-Path "$fw\WPF\PresentationFramework.dll")) { $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319" }
           New-Item -ItemType Directory -Force dist | Out-Null
-          & $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /codepage:65001 `
-            /win32icon:app\csharp\agentsii.ico /win32manifest:app\csharp\app.manifest `
-            /resource:app\csharp\ui.xaml,ui.xaml `
-            /r:"$fw\WPF\PresentationFramework.dll" /r:"$fw\WPF\PresentationCore.dll" /r:"$fw\WPF\WindowsBase.dll" `
-            /r:System.Xaml.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Drawing.dll `
-            /out:dist\agentsii-Codex-Setup.exe app\csharp\Engine.cs app\csharp\Program.cs app\csharp\AssemblyInfo.cs
-          if ($LASTEXITCODE -ne 0) { throw "csc failed" }
-          $f = Get-Item dist\agentsii-Codex-Setup.exe
-          $f | Select-Object Name, Length
-          $f.VersionInfo | Format-List FileDescription, ProductName, CompanyName, LegalCopyright, FileVersion, ProductVersion
+          # Same source, two builds: default = Codex, /define:CLAUDE = Claude Code (+ Claude Desktop import file)
+          $builds = @(
+            @{ Out = 'agentsii-Codex-Setup.exe'; Defines = @() },
+            @{ Out = 'agentsii-Claude-Setup.exe'; Defines = @('/define:CLAUDE') }
+          )
+          foreach ($b in $builds) {
+            $defs = $b.Defines
+            & $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /codepage:65001 @defs `
+              /win32icon:app\csharp\agentsii.ico /win32manifest:app\csharp\app.manifest `
+              /resource:app\csharp\ui.xaml,ui.xaml `
+              /r:"$fw\WPF\PresentationFramework.dll" /r:"$fw\WPF\PresentationCore.dll" /r:"$fw\WPF\WindowsBase.dll" `
+              /r:System.Xaml.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Drawing.dll `
+              /out:"dist\$($b.Out)" app\csharp\Engine.cs app\csharp\Program.cs app\csharp\AssemblyInfo.cs
+            if ($LASTEXITCODE -ne 0) { throw "csc failed for $($b.Out)" }
+            $f = Get-Item "dist\$($b.Out)"
+            $f | Select-Object Name, Length
+            $f.VersionInfo | Format-List FileDescription, ProductName, CompanyName, LegalCopyright, FileVersion, ProductVersion
+          }
 
       - name: Static checks (embedded PowerShell host? signature? Defender scan)
         shell: powershell
         run: |
-          $exe = (Resolve-Path dist\agentsii-Codex-Setup.exe).Path
-          $bytes = [IO.File]::ReadAllBytes($exe)
-          $ascii = [Text.Encoding]::ASCII.GetString($bytes)
-          $uni = [Text.Encoding]::Unicode.GetString($bytes)
-          foreach ($needle in 'System.Management.Automation', 'ps2exe', 'powershell.exe') {
-            $hit = $ascii.Contains($needle) -or $uni.Contains($needle)
-            "contains '$needle': $hit"
-          }
-          $sig = Get-AuthenticodeSignature $exe
-          "Authenticode status: $($sig.Status)"
           $mp = Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform" -Filter MpCmdRun.exe -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
           if (-not $mp) { $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
           "MpCmdRun: $mp"
           & $mp -SignatureUpdate 2>&1 | Select-Object -Last 2
-          & $mp -Scan -ScanType 3 -File $exe -DisableRemediation 2>&1
-          "Defender scan exit code: $LASTEXITCODE (0 = no threat found)"
+          foreach ($name in 'agentsii-Codex-Setup.exe', 'agentsii-Claude-Setup.exe') {
+            "########## $name"
+            $exe = (Resolve-Path "dist\$name").Path
+            $bytes = [IO.File]::ReadAllBytes($exe)
+            $ascii = [Text.Encoding]::ASCII.GetString($bytes)
+            $uni = [Text.Encoding]::Unicode.GetString($bytes)
+            foreach ($needle in 'System.Management.Automation', 'ps2exe', 'powershell.exe') {
+              $hit = $ascii.Contains($needle) -or $uni.Contains($needle)
+              "contains '$needle': $hit"
+              if ($hit) { throw "$name contains $needle" }
+            }
+            $sig = Get-AuthenticodeSignature $exe
+            "Authenticode status: $($sig.Status)"
+            & $mp -Scan -ScanType 3 -File $exe -DisableRemediation 2>&1
+            "Defender scan exit code: $LASTEXITCODE (0 = no threat found)"
+          }
 
       - name: Compare with previous ps2exe build (v2.0.1) - Defender scan
         shell: powershell
@@ -145,19 +157,82 @@ jobs:
           if ($last -notmatch '"tested":true') { throw "setup tests did not pass: $last" }
           'setup worker: OK'
 
+      - name: Headless worker test (fetch + setup) against mock -- Claude build
+        shell: powershell
+        run: |
+          $h = Join-Path $env:RUNNER_TEMP 'home-claude'
+          New-Item -ItemType Directory -Force "$h\.claude" | Out-Null
+          $env:USERPROFILE = $h; $env:HOME = $h
+          $env:MOHA_BASE_URL = 'http://127.0.0.1:18080/v1'
+          $exe = (Resolve-Path dist\agentsii-Claude-Setup.exe).Path
+          $env:AGENTSII_NPM_TIMEOUT = '300'
+          "node: $(node --version)  npm: $(npm --version)"
+          # an existing settings.json: setup must keep the user's own keys, drop ANTHROPIC_API_KEY and back the file up
+          '{ "theme": "dark", "env": { "ANTHROPIC_API_KEY": "sk-ant-old", "MY_VAR": "keep" }, "permissions": { "allow": ["Bash(ls:*)"] } }' | Set-Content -Encoding ascii "$h\.claude\settings.json"
+          function Run-Worker($argStr, $timeoutSec, $mode, $evFile, $modelsFile) {
+            $env:AGENTSII_WORKER = $mode
+            $env:AGENTSII_EVENTS = $evFile
+            if ($modelsFile) { $env:AGENTSII_MODELS_FILE = $modelsFile }
+            $p = Start-Process $exe -ArgumentList $argStr -PassThru
+            if (-not $p.WaitForExit($timeoutSec * 1000)) {
+              Stop-Process -Id $p.Id -Force
+              Get-Process | Where-Object { $_.ProcessName -match 'agentsii' } | Stop-Process -Force
+              "worker timed out: $argStr"
+            }
+            foreach ($v in 'AGENTSII_WORKER', 'AGENTSII_EVENTS', 'AGENTSII_MODELS_FILE') { Remove-Item ('Env:\' + $v) -ErrorAction SilentlyContinue }
+            return $p
+          }
+
+          $env:MOHA_SETUP_KEY = 'sk-test-123'
+          $p = Run-Worker "--worker fetch --events `"$h\ev-fetch.jsonl`"" 120 'fetch' "$h\ev-fetch.jsonl"
+          "fetch exit: $($p.ExitCode)"
+          Get-Content "$h\ev-fetch.jsonl"
+
+          '{"models":["glm-5.3-abliterated","deepseek-v4.1-flash-fast","minimax-m3.1-flash","glm-5.3-flash-abliterated"],"ctx":{"glm-5.3-abliterated":1048576}}' | Set-Content -Encoding ascii "$h\models.json"
+          $env:AGENTSII_MODEL = 'deepseek-v4.1-flash-fast'
+          $p = Run-Worker "--worker setup --events `"$h\ev-setup.jsonl`" --models `"$h\models.json`"" 900 'setup' "$h\ev-setup.jsonl" "$h\models.json"
+          "setup exit: $($p.ExitCode)"
+          Get-Content "$h\ev-setup.jsonl" | Where-Object { $_ -notmatch '"level":"dim"' }
+          "---- settings.json (key masked)"
+          (Get-Content "$h\.claude\settings.json" -Raw).Replace('sk-test-123', '<KEY>')
+          "---- claude-desktop-refuseless.json (key masked)"
+          (Get-Content "$h\.claude\claude-desktop-refuseless.json" -Raw).Replace('sk-test-123', '<KEY>')
+
+          $leaks = (Select-String -Path "$h\ev-*.jsonl" -Pattern 'sk-test-123' -SimpleMatch | Measure-Object).Count
+          "key occurrences in event logs (must be 0): $leaks"
+          if ($leaks -ne 0) { throw 'key leaked' }
+          $j = Get-Content "$h\.claude\settings.json" -Raw | ConvertFrom-Json
+          if ($j.model -ne 'deepseek-v4.1-flash-fast') { throw 'chosen model not written' }
+          if ($j.env.ANTHROPIC_BASE_URL -ne 'http://127.0.0.1:18080') { throw 'base url wrong' }
+          if ($j.env.ANTHROPIC_AUTH_TOKEN -ne 'sk-test-123') { throw 'auth token missing' }
+          if ($j.env.ANTHROPIC_DEFAULT_HAIKU_MODEL -ne 'glm-5.3-flash-abliterated') { throw 'background model wrong' }
+          if ($j.env.ANTHROPIC_API_KEY) { throw 'old ANTHROPIC_API_KEY kept' }
+          if ($j.env.MY_VAR -ne 'keep' -or $j.theme -ne 'dark' -or -not $j.permissions) { throw 'user settings lost' }
+          if (@($j.modelPicker.options).Count -ne 4 -or -not $j.modelPicker.replaceBuiltInOptions) { throw 'modelPicker wrong' }
+          if (-not (Test-Path "$h\.claude\settings.before-agentsii.json")) { throw 'no backup' }
+          $d = Get-Content "$h\.claude\claude-desktop-refuseless.json" -Raw | ConvertFrom-Json
+          if ($d.inferenceProvider -ne 'gateway' -or $d.inferenceGatewayBaseUrl -ne 'http://127.0.0.1:18080' -or @($d.inferenceModels).Count -ne 4) { throw 'desktop file wrong' }
+          if ($p.ExitCode -ne 0) { throw "setup exit $($p.ExitCode)" }
+          $last = (Get-Content "$h\ev-setup.jsonl" | Where-Object { $_ -match '"t":"result"' } | Select-Object -Last 1)
+          if ($last -notmatch '"ok":true') { throw "setup result not ok: $last" }
+          if ($last -notmatch '"tested":true') { throw "setup tests did not pass: $last" }
+          'Claude setup worker: OK'
+
 
       - name: Worker diagnostics
         if: always()
         shell: powershell
         run: |
-          $h = Join-Path $env:RUNNER_TEMP 'home1'
-          Get-ChildItem $h -Recurse -Force -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
-          Get-ChildItem ([IO.Path]::GetTempPath()) -Filter 'agentsii*' -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
-          foreach ($f in Get-ChildItem $h -Filter 'ev-*.jsonl' -ErrorAction SilentlyContinue) { "===== $($f.Name)"; Get-Content $f.FullName }
-          if (Test-Path "$env:RUNNER_TEMP\mock.log") { "===== mock.log"; Get-Content "$env:RUNNER_TEMP\mock.log" }
-          "===== processes"; Get-Process | Where-Object { $_.ProcessName -match 'agentsii|codex|node|npm' } | Select-Object Id, ProcessName, MainWindowTitle | Format-Table -AutoSize | Out-String -Width 300
           New-Item -ItemType Directory -Force diag | Out-Null
-          Copy-Item "$h\ev-*.jsonl" diag -ErrorAction SilentlyContinue
+          foreach ($hn in 'home1', 'home-claude') {
+            $h = Join-Path $env:RUNNER_TEMP $hn
+            "########## $hn"
+            Get-ChildItem $h -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '\\.claude\\(projects|shell-snapshots|statsig|todos)' } | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
+            foreach ($f in Get-ChildItem $h -Filter 'ev-*.jsonl' -ErrorAction SilentlyContinue) { "===== $($f.Name)"; Get-Content $f.FullName; Copy-Item $f.FullName "diag\$hn-$($f.Name)" -ErrorAction SilentlyContinue }
+          }
+          Get-ChildItem ([IO.Path]::GetTempPath()) -Filter 'agentsii*' -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
+          if (Test-Path "$env:RUNNER_TEMP\mock.log") { "===== mock.log"; Get-Content "$env:RUNNER_TEMP\mock.log"; Copy-Item "$env:RUNNER_TEMP\mock.log" diag -ErrorAction SilentlyContinue }
+          "===== processes"; Get-Process | Where-Object { $_.ProcessName -match 'agentsii|codex|claude|node|npm' } | Select-Object Id, ProcessName, MainWindowTitle | Format-Table -AutoSize | Out-String -Width 300
 
       - name: GUI launch + screenshots
         if: always()
@@ -174,8 +249,9 @@ jobs:
             [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT r, int size);
           }
           '@
-          $exe = (Resolve-Path dist\agentsii-Codex-Setup.exe).Path
           New-Item -ItemType Directory -Force shots | Out-Null
+          foreach ($build in @(@{ Exe = 'agentsii-Codex-Setup.exe'; Tag = '' }, @{ Exe = 'agentsii-Claude-Setup.exe'; Tag = 'claude-' })) {
+          $exe = (Resolve-Path "dist\$($build.Exe)").Path
           foreach ($page in 'key','models','progress','done') {
             $env:AGENTSII_SCREENSHOT_PAGE = $page
             $p = Start-Process $exe -PassThru
@@ -188,7 +264,7 @@ jobs:
             $full = New-Object System.Drawing.Bitmap $b.Width, $b.Height
             $g = [System.Drawing.Graphics]::FromImage($full)
             $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-            $full.Save("$PWD\shots\screen-$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
+            $full.Save("$PWD\shots\screen-$($build.Tag)$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
             if ($hwnd -ne [IntPtr]::Zero) {
               $r = New-Object WinCap+RECT
               if ([WinCap]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16) -ne 0) { [void][WinCap]::GetWindowRect($hwnd, [ref]$r) }
@@ -198,39 +274,43 @@ jobs:
                 $x0 = [Math]::Max(0, $r.L); $y0 = [Math]::Max(0, $r.T)
                 $cw = [Math]::Min($r.R, $full.Width) - $x0; $ch = [Math]::Min($r.B, $full.Height) - $y0
                 $crop = $full.Clone((New-Object System.Drawing.Rectangle $x0, $y0, $cw, $ch), $full.PixelFormat)
-                $crop.Save("$PWD\shots\app-$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
+                $crop.Save("$PWD\shots\app-$($build.Tag)$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
                 # PrintWindow render (works even if covered)
                 $pw = New-Object System.Drawing.Bitmap $w, $hh
                 $pg = [System.Drawing.Graphics]::FromImage($pw)
                 $hdc = $pg.GetHdc()
                 [void][WinCap]::PrintWindow($hwnd, $hdc, 2)
                 $pg.ReleaseHdc($hdc)
-                $pw.Save("$PWD\shots\pw-$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
+                $pw.Save("$PWD\shots\pw-$($build.Tag)$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
               }
             }
             Stop-Process -Id $p.Id -Force
             Start-Sleep 1
+          }
           }
           Get-ChildItem shots
 
       - name: SHA-256 checksum
         shell: powershell
         run: |
-          $h = (Get-FileHash dist\agentsii-Codex-Setup.exe -Algorithm SHA256).Hash.ToLower()
-          [IO.File]::WriteAllText((Join-Path (Get-Location) 'dist\SHA256SUMS.txt'), "$h  agentsii-Codex-Setup.exe`n", (New-Object Text.UTF8Encoding $false))
+          $lines = foreach ($name in 'agentsii-Codex-Setup.exe', 'agentsii-Claude-Setup.exe') { "$((Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower())  $name" }
+          [IO.File]::WriteAllText((Join-Path (Get-Location) 'dist\SHA256SUMS.txt'), (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
           Get-Content dist\SHA256SUMS.txt
 
       - name: Build provenance attestation (free for public repos)
         uses: actions/attest@v4
         with:
-          subject-path: dist/agentsii-Codex-Setup.exe
+          subject-path: |
+            dist/agentsii-Codex-Setup.exe
+            dist/agentsii-Claude-Setup.exe
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: agentsii-Codex-Setup-windows
+          name: agentsii-Setup-windows
           path: |
             dist/agentsii-Codex-Setup.exe
+            dist/agentsii-Claude-Setup.exe
             dist/SHA256SUMS.txt
             shots/*.png
             diag/*

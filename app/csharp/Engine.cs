@@ -1,5 +1,7 @@
-// agentsii Codex Setup 2.1.0 -- engine (setup logic). Plain C# compiled with the .NET Framework compiler.
-// Ported from the PowerShell version (2.0.1). The API key is kept in memory and in ~/.codex/moha.key only; it is never logged.
+// agentsii Codex / Claude Setup 2.2.0 -- engine (setup logic). Plain C# compiled with the .NET Framework compiler.
+// Ported from the PowerShell version (2.0.1). The API key is never logged.
+// Default build: Codex on Refuseless (key in ~/.codex/moha.key).
+// /define:CLAUDE build: Claude Code (and a Claude Desktop import file) on Refuseless (key in ~/.claude/settings.json).
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -18,7 +20,25 @@ namespace Agentsii
 {
     public static class AppInfo
     {
-        public const string Version = "2.1.0";
+        public const string Version = "2.2.0";
+    }
+
+    // What this build sets up. The Codex build is unchanged; the Claude build (/define:CLAUDE) targets Claude Code.
+    public static class Brand
+    {
+#if CLAUDE
+        public static readonly bool Claude = true;
+        public const string AppName = "agentsii Claude Setup";
+        public const string Tool = "Claude Code";
+        public const string CliId = "claude";
+        public const string UaName = "agentsii-claude-setup";
+#else
+        public static readonly bool Claude = false;
+        public const string AppName = "agentsii Codex Setup";
+        public const string Tool = "Codex";
+        public const string CliId = "codex";
+        public const string UaName = "agentsii-codex-setup";
+#endif
     }
 
     public class ApiResult
@@ -54,6 +74,8 @@ namespace Agentsii
         public bool Tested;
         public string Message = "";
         public string Default = "";
+        public string Fast = "";
+        public string DesktopFile = "";
         public List<string> Models = new List<string>();
     }
 
@@ -184,11 +206,16 @@ namespace Agentsii
     {
         public static readonly bool IsWin = Environment.OSVersion.Platform == PlatformID.Win32NT;
         public static readonly string[] Known = { "glm-5.3-abliterated", "glm-5.3-flash-abliterated", "deepseek-v4.1-flash-abliterated", "deepseek-v4.1-flash-fast", "minimax-m3.1-flash" };
-        const int NodeMin = 18;
+        // Claude Code's npm package needs Node.js 22 or newer; Codex works from 18.
+        static readonly int NodeMin = Brand.Claude ? 22 : 18;
         public static int NpmTimeoutSec = 360;
         public static string BaseUrl = "https://api.refuseless.com/v1";
         public const string ProviderId = "moha";
-        public static readonly string UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) agentsii-codex-setup/" + AppInfo.Version;
+        public static readonly string UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " + Brand.UaName + "/" + AppInfo.Version;
+        // Fast models for Claude Code's background tasks (the "haiku" slot), first one the account has wins.
+        public static readonly string[] FastPref = { "deepseek-v4.1-flash-abliterated-fast", "glm-5.3-flash-abliterated", "deepseek-v4.1-flash-abliterated", "deepseek-v4.1-flash-fast" };
+        // Oldest Claude Code that reads the modelPicker setting.
+        static readonly int[] ClaudeMinVersion = { 2, 1, 242 };
 
         public static Action<string, string> LogCb;
         public static Action<string, string, string> ProgressCb;
@@ -316,7 +343,7 @@ namespace Agentsii
             foreach (var d in extra)
             {
                 if (string.IsNullOrEmpty(d) || !Directory.Exists(d)) continue;
-                bool has = File.Exists(Path.Combine(d, "node.exe")) || File.Exists(Path.Combine(d, "npm.cmd")) || File.Exists(Path.Combine(d, "codex.cmd"));
+                bool has = File.Exists(Path.Combine(d, "node.exe")) || File.Exists(Path.Combine(d, "npm.cmd")) || File.Exists(Path.Combine(d, "codex.cmd")) || File.Exists(Path.Combine(d, "claude.cmd"));
                 if (!has) continue;
                 if (!path.Split(';').Any(p => SameDir(p, d))) path = d + ";" + path;
             }
@@ -548,12 +575,14 @@ namespace Agentsii
             catch { return false; }
         }
 
-        public static string CodexCmd()
+        // Find an npm-installed CLI: the user npm folder first, then the Node.js folder, extra folders, then PATH.
+        static string FindCli(string baseName, IEnumerable<string> extraDirs)
         {
             RefreshPath();
             var dirs = new List<string> { UserNpmPrefix() };
             var nd = FindNodeDir();
             if (nd != null) dirs.Add(nd);
+            if (extraDirs != null) dirs.AddRange(extraDirs);
             var pathVar = IsWin ? Env("Path") : Env("PATH");
             var sep = IsWin ? ';' : Path.PathSeparator;
             if (!string.IsNullOrEmpty(pathVar)) dirs.AddRange(pathVar.Split(sep));
@@ -565,7 +594,7 @@ namespace Agentsii
                     var dd = d.Trim('"');
                     if (IsWin)
                     {
-                        foreach (var n in new[] { "codex.cmd", "codex.exe" })
+                        foreach (var n in new[] { baseName + ".cmd", baseName + ".exe" })
                         {
                             var p = Path.Combine(dd, n);
                             if (File.Exists(p)) return p;
@@ -573,7 +602,7 @@ namespace Agentsii
                     }
                     else
                     {
-                        var p = Path.Combine(dd, "codex");
+                        var p = Path.Combine(dd, baseName);
                         if (File.Exists(p)) return p;
                     }
                 }
@@ -581,6 +610,11 @@ namespace Agentsii
             }
             return null;
         }
+
+        public static string CodexCmd() { return FindCli("codex", null); }
+
+        // Claude Code: npm install (claude.cmd), or Anthropic's native installer (~/.local/bin/claude.exe).
+        public static string ClaudeCmd() { return FindCli("claude", new[] { Path.Combine(HomeDir, ".local", "bin") }); }
 
         static void StopTree(Process p)
         {
@@ -688,14 +722,13 @@ namespace Agentsii
             return code;
         }
 
-        public static string TestCodexWorks()
+        static string TestCliWorks(string cmd)
         {
-            var c = CodexCmd();
-            if (c == null) return null;
+            if (cmd == null) return null;
             try
             {
                 LastProcText = "";
-                int r = RunLogged(c, new[] { "--version" }, 60, null, false);
+                int r = RunLogged(cmd, new[] { "--version" }, 60, null, false);
                 var v = FirstLine(LastProcText);
                 if (r == 0 && v.Length > 0) return v;
             }
@@ -703,7 +736,24 @@ namespace Agentsii
             return null;
         }
 
-        public static int NpmCodexInstall(string npmCmd, string prefix)
+        public static string TestCodexWorks() { return TestCliWorks(CodexCmd()); }
+        public static string TestClaudeWorks() { return TestCliWorks(ClaudeCmd()); }
+        public static string TestToolWorks() { return Brand.Claude ? TestClaudeWorks() : TestCodexWorks(); }
+
+        // "2.1.337 (Claude Code)" >= {2,1,242}?
+        public static bool VersionAtLeast(string text, int[] min)
+        {
+            var m = Regex.Match(text ?? "", @"(\d+)\.(\d+)\.(\d+)");
+            if (!m.Success) return false;
+            for (int i = 0; i < 3; i++)
+            {
+                int v = int.Parse(m.Groups[i + 1].Value);
+                if (v != min[i]) return v > min[i];
+            }
+            return true;
+        }
+
+        public static int NpmInstall(string npmCmd, string prefix, string package)
         {
             Log("info", "This can take 1-3 minutes, please wait...");
             Environment.SetEnvironmentVariable("CI", "1");
@@ -714,17 +764,27 @@ namespace Agentsii
             Environment.SetEnvironmentVariable("npm_config_progress", "false");
             var a = new List<string>();
             if (!string.IsNullOrEmpty(prefix)) { a.Add("--prefix"); a.Add(prefix); }
-            a.AddRange(new[] { "install", "-g", "@openai/codex@latest", "--no-fund", "--no-audit", "--prefer-online", "--foreground-scripts", "--loglevel", "http" });
+            a.AddRange(new[] { "install", "-g", package, "--no-fund", "--no-audit", "--prefer-online", "--foreground-scripts", "--loglevel", "http" });
             Log("dim", "   > " + CmdLine(npmCmd, a));
             return RunLogged(npmCmd, a.ToArray(), NpmTimeoutSec, null, true);
         }
 
-        public static bool EnsureCodex()
+        // Install (or update) the CLI this build sets up: Codex is always updated to the latest version;
+        // Claude Code is left alone when it is new enough (it updates itself), and installed or updated otherwise.
+        public static bool EnsureCli()
         {
+            string label = Brand.Claude ? "Claude Code" : "Codex CLI";
+            string package = Brand.Claude ? "@anthropic-ai/claude-code@latest" : "@openai/codex@latest";
             var npm = NpmCmd();
             if (npm == null) { Log("error", "npm was not found. Restart the app and try again."); return false; }
-            var existing = TestCodexWorks();
-            if (existing != null) Log("info", "Codex is installed (" + existing + "). Updating to the latest version..."); else Log("info", "Installing Codex CLI...");
+            var existing = TestToolWorks();
+            if (Brand.Claude && existing != null)
+            {
+                if (VersionAtLeast(existing, ClaudeMinVersion)) { Log("ok", "Claude Code is installed (" + existing + ")"); return true; }
+                Log("info", "Claude Code is installed (" + existing + ") but too old. Updating to the latest version...");
+            }
+            else if (existing != null) Log("info", Brand.Tool + " is installed (" + existing + "). Updating to the latest version...");
+            else Log("info", "Installing " + label + "...");
 
             string defaultPrefix = null;
             try
@@ -765,7 +825,7 @@ namespace Agentsii
                 for (int tries = 1; tries <= 2; tries++)
                 {
                     if (tries > 1) Log("warn", "The install took too long or failed. Retrying...");
-                    int code = NpmCodexInstall(npm, pfx);
+                    int code = NpmInstall(npm, pfx, package);
                     if (code == 0) { okInstall = true; break; }
                     if (code == 124) Log("error", "npm install timed out after 6 minutes (no response).");
                     else Log("warn", "npm install exited with code " + code + ".");
@@ -774,16 +834,25 @@ namespace Agentsii
             }
 
             RefreshPath();
-            var v = TestCodexWorks();
-            if (v != null) { Log("ok", "Codex is ready (" + v + ")"); return true; }
-            if (existing != null) { Log("warn", "The update failed, but the installed Codex still works (" + existing + ")."); return true; }
-            Log("error", "Could not install Codex, or codex --version failed. Check your internet and try again.");
+            var v = TestToolWorks();
+            if (v != null) { Log("ok", Brand.Tool + " is ready (" + v + ")"); return true; }
+            if (Brand.Claude && IsWin && CommandExists("winget.exe"))
+            {
+                Log("info", "Trying winget instead (Anthropic.ClaudeCode). If Windows asks a question, click Yes...");
+                RunLogged("winget", new[] { "install", "--id", "Anthropic.ClaudeCode", "-e", "--silent", "--accept-source-agreements", "--accept-package-agreements", "--disable-interactivity" }, 600, null, true);
+                Thread.Sleep(2000);
+                RefreshPath();
+                v = TestToolWorks();
+                if (v != null) { Log("ok", "Claude Code is ready (" + v + ")"); return true; }
+            }
+            if (existing != null) { Log("warn", "The update failed, but the installed " + Brand.Tool + " still works (" + existing + ")."); return true; }
+            Log("error", "Could not install " + Brand.Tool + ", or its --version check failed. Check your internet and try again.");
             return false;
         }
 
         // ---------- HTTP (Refuseless) ----------
 
-        public static ApiResult InvokeApi(string method, string url, string key, string bodyJson, int timeoutSec)
+        public static ApiResult InvokeApi(string method, string url, string key, string bodyJson, int timeoutSec, Dictionary<string, string> headers = null)
         {
             var res = new ApiResult();
             HttpWebResponse resp = null;
@@ -796,6 +865,7 @@ namespace Agentsii
                 req.Timeout = timeoutSec * 1000;
                 req.ReadWriteTimeout = timeoutSec * 1000;
                 if (!string.IsNullOrEmpty(key)) req.Headers.Add("Authorization", "Bearer " + key);
+                if (headers != null) foreach (var h in headers) req.Headers.Add(h.Key, h.Value);
                 if (bodyJson != null)
                 {
                     var bytes = Encoding.UTF8.GetBytes(bodyJson);
@@ -1124,6 +1194,254 @@ namespace Agentsii
             return new CheckResult { Ok = false, Msg = "Codex could not reply (exit code " + code + "). See the log above." };
         }
 
+        // ---------- Claude Code (build with /define:CLAUDE) ----------
+
+        public static string ClaudeDir
+        {
+            get
+            {
+                var d = Env("CLAUDE_CONFIG_DIR");
+                if (d.Trim().Length > 0) return d.Trim();
+                return Path.Combine(HomeDir, ".claude");
+            }
+        }
+
+        // Claude Code and Claude Desktop want the server root (they add /v1/messages themselves).
+        public static string ApiRoot
+        {
+            get
+            {
+                var b = BaseUrl.TrimEnd('/');
+                if (b.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)) b = b.Substring(0, b.Length - 3);
+                return b;
+            }
+        }
+
+        public static string PickFast(List<string> models, string chosen)
+        {
+            foreach (var f in FastPref) if (models.Contains(f)) return f;
+            return chosen;
+        }
+
+        static string CtxLabel(double ctx)
+        {
+            if (ctx >= 1000000) return Math.Round(ctx / 1048576.0, 1).ToString(CultureInfo.InvariantCulture) + "M";
+            return Math.Round(ctx / 1000.0).ToString(CultureInfo.InvariantCulture) + "K";
+        }
+
+        static readonly Dictionary<string, string> AnthropicHeaders = new Dictionary<string, string> { { "anthropic-version", "2023-06-01" } };
+
+        static System.Collections.Specialized.OrderedDictionary MessagesBody(string model, int maxTokens)
+        {
+            var body = new System.Collections.Specialized.OrderedDictionary();
+            body["model"] = model;
+            body["max_tokens"] = maxTokens;
+            var msg = new System.Collections.Specialized.OrderedDictionary();
+            msg["role"] = "user";
+            msg["content"] = "Reply with just: OK";
+            body["messages"] = new object[] { msg };
+            return body;
+        }
+
+        static ApiResult PostMessages(string key, System.Collections.Specialized.OrderedDictionary body)
+        {
+            return InvokeApi("POST", ApiRoot + "/v1/messages", key, Json.Serialize(body), 120, AnthropicHeaders);
+        }
+
+        static bool Ok2xx(ApiResult r) { return r.Status >= 200 && r.Status < 300; }
+        static bool Rejected(ApiResult r) { return r.Status == 400 || r.Status == 422; }
+
+        // A plain Anthropic-format call, the API Claude Code uses.
+        public static CheckResult TestMessages(string key, string model)
+        {
+            var r = PostMessages(key, MessagesBody(model, 512));
+            if (Ok2xx(r)) return new CheckResult { Ok = true };
+            var e = Explain(r);
+            return new CheckResult { Ok = false, Kind = e.Kind, Msg = e.Msg };
+        }
+
+        public class Features { public bool Thinking = true; public bool Effort = true; }
+
+        // Claude Code sends thinking {type: adaptive} and output_config.effort for models it does not know.
+        // If the provider rejects one of them, setup turns it off in settings.json (CLAUDE_CODE_DISABLE_THINKING,
+        // CLAUDE_CODE_EFFORT_LEVEL=auto) so every Claude Code request does not fail. Anything but a 400/422 changes nothing.
+        public static Features ProbeFeatures(string key, string model)
+        {
+            var f = new Features();
+            var both = MessagesBody(model, 2048);
+            var th = new System.Collections.Specialized.OrderedDictionary(); th["type"] = "adaptive";
+            var oc = new System.Collections.Specialized.OrderedDictionary(); oc["effort"] = "low";
+            both["thinking"] = th;
+            both["output_config"] = oc;
+            if (!Rejected(PostMessages(key, both))) return f;
+            var t = MessagesBody(model, 2048);
+            t["thinking"] = th;
+            f.Thinking = !Rejected(PostMessages(key, t));
+            var e = MessagesBody(model, 2048);
+            e["output_config"] = oc;
+            f.Effort = !Rejected(PostMessages(key, e));
+            if (f.Thinking && f.Effort) f.Thinking = false; // only the pair is rejected: drop thinking, keep effort
+            return f;
+        }
+
+        public class ClaudeWriteResult
+        {
+            public string Settings; public string Backup; public string Desktop; public string Fast;
+            public List<string> Removed = new List<string>();
+        }
+
+        // Merge Refuseless into ~/.claude/settings.json (the user's other settings stay; the first original is kept as
+        // settings.before-agentsii.json) and write a Claude Desktop "Import configuration" file next to it.
+        public static ClaudeWriteResult WriteClaudeConfig(string key, List<string> models, string chosen, Dictionary<string, double> ctxBySlug, Features feat)
+        {
+            var dir = ClaudeDir;
+            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            var file = Path.Combine(dir, "settings.json");
+            var res = new ClaudeWriteResult { Settings = file, Fast = PickFast(models, chosen) };
+
+            Dictionary<string, object> root = null;
+            if (File.Exists(file))
+            {
+                var text = File.ReadAllText(file);
+                var backup = Path.Combine(dir, "settings.before-agentsii.json");
+                if (!File.Exists(backup)) { File.Copy(file, backup); res.Backup = backup; }
+                root = Json.Parse(text) as Dictionary<string, object>;
+                if (root == null && text.Trim().Length > 0)
+                {
+                    var bad = Path.Combine(dir, "settings.unreadable-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".json");
+                    File.Copy(file, bad, true);
+                    res.Backup = bad;
+                    Log("warn", "Your settings.json could not be read, so a new one was written. The old file is saved as " + bad);
+                }
+            }
+            if (root == null) root = new Dictionary<string, object>();
+
+            object envObj;
+            var env = root.TryGetValue("env", out envObj) ? envObj as Dictionary<string, object> : null;
+            if (env == null) env = new Dictionary<string, object>();
+            // These would send requests somewhere else, send a different key, or pin another model.
+            foreach (var k in new[] { "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_SUBAGENT_MODEL" })
+                if (env.Remove(k)) res.Removed.Add("env." + k);
+            env["ANTHROPIC_BASE_URL"] = ApiRoot;
+            env["ANTHROPIC_AUTH_TOKEN"] = key;
+            env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = chosen;
+            env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = chosen;
+            env["ANTHROPIC_DEFAULT_FABLE_MODEL"] = chosen;
+            env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = res.Fast;
+            env["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"] = "1";
+            if (feat != null && !feat.Thinking) env["CLAUDE_CODE_DISABLE_THINKING"] = "1"; else env.Remove("CLAUDE_CODE_DISABLE_THINKING");
+            if (feat != null && !feat.Effort) env["CLAUDE_CODE_EFFORT_LEVEL"] = "auto";
+            else
+            {
+                object ev;
+                if (env.TryGetValue("CLAUDE_CODE_EFFORT_LEVEL", out ev) && "auto".Equals(ev)) env.Remove("CLAUDE_CODE_EFFORT_LEVEL");
+            }
+            root["env"] = env;
+            if (root.Remove("apiKeyHelper")) res.Removed.Add("apiKeyHelper");
+            root["model"] = chosen;
+
+            var options = new List<object>();
+            foreach (var m in models)
+            {
+                var parts = new List<string> { "Refuseless" };
+                double cv;
+                if (ctxBySlug != null && ctxBySlug.TryGetValue(m, out cv) && cv > 0) parts.Add(CtxLabel(cv) + " context");
+                if (m == res.Fast && m != chosen) parts.Add("used for background tasks");
+                var o = new System.Collections.Specialized.OrderedDictionary();
+                o["model"] = m;
+                o["label"] = m;
+                o["description"] = string.Join(" - ", parts);
+                options.Add(o);
+            }
+            var picker = new System.Collections.Specialized.OrderedDictionary();
+            picker["options"] = options;
+            picker["replaceBuiltInOptions"] = true;
+            root["modelPicker"] = picker;
+            WriteUtf8NoBom(file, Json.Pretty(root) + "\n");
+
+            // Claude Desktop (third-party inference, gateway). Imported once by the user from the Developer menu.
+            var desk = new System.Collections.Specialized.OrderedDictionary();
+            desk["inferenceProvider"] = "gateway";
+            desk["inferenceGatewayBaseUrl"] = ApiRoot;
+            desk["inferenceGatewayApiKey"] = key;
+            desk["inferenceGatewayAuthScheme"] = "bearer";
+            var im = new List<object>();
+            foreach (var m in models)
+            {
+                var o = new System.Collections.Specialized.OrderedDictionary();
+                o["name"] = m;
+                o["labelOverride"] = m;
+                if (m == chosen) o["anthropicFamilyTier"] = "sonnet";
+                else if (m == res.Fast) o["anthropicFamilyTier"] = "haiku";
+                im.Add(o);
+            }
+            desk["inferenceModels"] = im;
+            desk["modelDiscoveryEnabled"] = false;
+            // Auto mode checks call claude-sonnet-5, which Refuseless does not serve.
+            desk["autoModeEnabled"] = false;
+            res.Desktop = Path.Combine(dir, "claude-desktop-refuseless.json");
+            WriteUtf8NoBom(res.Desktop, Json.Pretty(desk) + "\n");
+            return res;
+        }
+
+        public static CheckResult ClaudeSelfTest(string model)
+        {
+            var claude = ClaudeCmd();
+            if (claude == null) return new CheckResult { Ok = false, Msg = "Claude Code was not found." };
+            var td = Path.Combine(TempDir, "agentsii-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(td);
+            int code = RunLogged(claude, new[] { "-p", "Reply with exactly: OK", "--model", model }, 180, td, true);
+            try { Directory.Delete(td, true); } catch { }
+            if (code == 0) return new CheckResult { Ok = true, Msg = "Claude Code is working on Refuseless." };
+            if (code == 124) return new CheckResult { Ok = false, Msg = "Claude Code took too long and did not reply." };
+            return new CheckResult { Ok = false, Msg = "Claude Code could not reply (exit code " + code + "). See the log above." };
+        }
+
+        static SetupResult SetupClaude(string key, List<string> ordered, string chosen, Dictionary<string, double> ctxBySlug, SetupResult result)
+        {
+            var w = WriteClaudeConfig(key, ordered, chosen, ctxBySlug, null);
+            if (w.Backup != null) Log("info", "Saved a copy of your previous settings: " + w.Backup);
+            foreach (var r in w.Removed) Log("info", "Removed " + r + " from settings.json (it would bypass Refuseless).");
+            Log("ok", "Wrote Claude Code settings (key included) to: " + w.Settings);
+            Log("ok", "Added " + ordered.Count + " model(s) to the /model list. Default: " + chosen + ", background tasks: " + w.Fast);
+            Log("ok", "Wrote the Claude Desktop import file: " + w.Desktop);
+            if (Env("ANTHROPIC_API_KEY").Length > 0 || Env("CLAUDE_CODE_USE_BEDROCK").Length > 0 || Env("CLAUDE_CODE_USE_VERTEX").Length > 0)
+                Log("warn", "ANTHROPIC_API_KEY or a cloud-provider variable is set in your Windows environment. settings.json now overrides what it can, but remove that variable if Claude Code still asks you to log in.");
+            Progress("config", "done", chosen);
+            result.Fast = w.Fast;
+            result.DesktopFile = w.Desktop;
+
+            Progress("test", "running", "");
+            Log("info", "Testing " + chosen + " (Anthropic Messages API)...");
+            var t = TestMessages(key, chosen);
+            if (t.Ok)
+            {
+                Log("ok", "Refuseless replied on " + chosen);
+                var f = ProbeFeatures(key, chosen);
+                if (!f.Thinking || !f.Effort)
+                {
+                    if (!f.Thinking) Log("warn", "Refuseless rejected Claude Code's reasoning setting for this model. Turned it off (CLAUDE_CODE_DISABLE_THINKING).");
+                    if (!f.Effort) Log("warn", "Refuseless rejected Claude Code's effort setting for this model. Turned it off (CLAUDE_CODE_EFFORT_LEVEL=auto).");
+                    WriteClaudeConfig(key, ordered, chosen, ctxBySlug, f);
+                }
+            }
+            else Log("warn", "Test call failed: " + t.Msg);
+            Log("info", "Testing Claude Code itself...");
+            var c = ClaudeSelfTest(chosen);
+            if (c.Ok) Log("ok", c.Msg); else Log("warn", c.Msg);
+
+            result.Ok = true;
+            result.Default = chosen;
+            result.Models = ordered;
+            if (t.Ok && c.Ok) { result.Tested = true; Progress("test", "done", ""); }
+            else
+            {
+                Progress("test", "warn", "");
+                result.Message = !t.Ok ? t.Msg : c.Msg;
+            }
+            return result;
+        }
+
         // ---------- full setup ----------
 
         public static SetupResult Setup(string key, string chosen, List<string> models, Dictionary<string, double> ctxBySlug)
@@ -1136,9 +1454,9 @@ namespace Agentsii
             if (!EnsureNode()) { Progress("node", "error", ""); result.Message = "Node.js could not be installed."; return result; }
             Progress("node", "done", NodeVer());
 
-            Progress("codex", "running", "");
-            if (!EnsureCodex()) { Progress("codex", "error", ""); result.Message = "Codex could not be installed."; return result; }
-            Progress("codex", "done", TestCodexWorks() ?? "");
+            Progress(Brand.CliId, "running", "");
+            if (!EnsureCli()) { Progress(Brand.CliId, "error", ""); result.Message = Brand.Tool + " could not be installed."; return result; }
+            Progress(Brand.CliId, "done", TestToolWorks() ?? "");
 
             Progress("config", "running", "");
             if (models == null || models.Count == 0)
@@ -1150,6 +1468,7 @@ namespace Agentsii
             if (string.IsNullOrEmpty(chosen) || !models.Contains(chosen)) chosen = models[0];
             var ordered = new List<string> { chosen };
             ordered.AddRange(models.Where(m => m != chosen));
+            if (Brand.Claude) return SetupClaude(key, ordered, chosen, ctxBySlug, result);
             var w = WriteCodexConfig(key, ordered, chosen, ctxBySlug);
             Log("ok", "Wrote settings to: " + w.Config);
             Log("ok", "Saved the API key securely to: " + w.Key);

@@ -15,6 +15,51 @@ Connects **OpenAI Codex** (the desktop app and the CLI) to **Refuseless**. You o
    writes the settings (overwriting any previous Codex config), saves the key and runs a real connection test.
 5. When you see **You're all set**, close the Codex app and open it again. Your models are in the model list.
 
+## Claude version: agentsii-Claude-Setup.exe
+
+Puts your **Refuseless** models into **Claude Code** (Anthropic's coding agent) and makes a one-time import file for the
+**Claude desktop app**. Same app, same steps: paste your Refuseless key, choose a model, click **Set up Claude**.
+
+**Download:** [agentsii-Claude-Setup.exe](https://github.com/moha700m/codex-refuseless-setup/releases/latest/download/agentsii-Claude-Setup.exe)
+
+What it does:
+1. Installs Node.js 22+ and Claude Code (`npm install -g @anthropic-ai/claude-code`) if they are missing or too old
+   (falls back to `winget install Anthropic.ClaudeCode`).
+2. Merges Refuseless into `~/.claude/settings.json`. Your other settings stay, and the first original file is kept as
+   `settings.before-agentsii.json`. What it sets:
+   - `env.ANTHROPIC_BASE_URL = https://api.refuseless.com`
+   - `env.ANTHROPIC_AUTH_TOKEN` = your key
+   - `model` = your chosen model
+   - `modelPicker`: only your Refuseless models appear in `/model`
+   - `ANTHROPIC_DEFAULT_OPUS/SONNET/FABLE_MODEL` point to your chosen model, so subagents that ask for those use Refuseless.
+   - `ANTHROPIC_DEFAULT_HAIKU_MODEL` points to a fast Refuseless model (for example
+     `deepseek-v4.1-flash-abliterated-fast`), used for background tasks.
+   - `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`
+   - It removes `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `apiKeyHelper` and the Bedrock/Vertex/Foundry switches, because
+     those would send requests elsewhere.
+3. Tests the key on `POST /v1/messages`. If Refuseless rejects Claude Code's reasoning or effort fields for your model,
+   setup turns them off (`CLAUDE_CODE_DISABLE_THINKING`, `CLAUDE_CODE_EFFORT_LEVEL=auto`). It then runs
+   `claude -p "Reply with exactly: OK"` as a real end-to-end test.
+4. Writes `~/.claude/claude-desktop-refuseless.json` for the Claude desktop app (third-party inference, gateway mode).
+   To use it in the Claude desktop app:
+   1. **Help > Troubleshooting > Enable Developer Mode**
+   2. **Developer > Configure Third-Party Inference**
+   3. Open the configuration picker (top right) and choose **Import configuration...**
+   4. Pick the file, then click **Apply Changes** and **Relaunch now**.
+
+   The done screen has a button that shows the file. The file contains your key, so don't share it.
+
+After setup, open a new terminal and run `claude`. Switch models with `/model`.
+
+Good to know:
+- Anthropic does not officially support non-Claude models in Claude Code. It works through Claude Code's
+  LLM-gateway settings (`ANTHROPIC_BASE_URL`), but a future Claude Code update could change something. If that happens,
+  run the setup again.
+- Claude Code may show a note that it doesn't recognize the model and assumes a 1M-token context window. That is expected,
+  and Refuseless models do have a 1M window.
+- Auto mode is turned off in the desktop file, because its safety check calls `claude-sonnet-5`, which Refuseless doesn't serve.
+- Your key is stored in `~/.claude/settings.json` (and in the desktop import file). It is never written to the log.
+
 ## Is it safe? How to verify your download
 
 - **Open source:** the full source is in this repository (`app/csharp/`) and the Windows app is built
@@ -55,4 +100,4 @@ Only do this if you downloaded the file from this repository's Releases page.
 
 All on-screen text is plain English (ASCII).
 
-(c) 2026 agentsii. All rights reserved. Unofficial; not affiliated with OpenAI or Refuseless.
+(c) 2026 agentsii. All rights reserved. Unofficial; not affiliated with OpenAI, Anthropic or Refuseless.
