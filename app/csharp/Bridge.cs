@@ -44,8 +44,13 @@ namespace Agentsii
             get
             {
                 var d = Environment.GetEnvironmentVariable("AGENTSII_BRIDGE_DIR");
-                if (!string.IsNullOrEmpty(d) && d.Trim().Length > 0) return d.Trim();
-                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "agentsii");
+                if (!string.IsNullOrEmpty(d) && d.Trim().Length > 0) return Path.GetFullPath(d.Trim());
+                // %LOCALAPPDATA% first: GetFolderPath returns "" when the folder is missing, which would make a relative path.
+                var la = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+                if (string.IsNullOrEmpty(la) || la.Trim().Length == 0)
+                    la = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create);
+                if (string.IsNullOrEmpty(la)) la = Path.Combine(Engine.ClaudeHome, Engine.IsWin ? @"AppData\Local" : ".local/share");
+                return Path.GetFullPath(Path.Combine(la.Trim(), "agentsii"));
             }
         }
 
