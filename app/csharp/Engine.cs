@@ -614,7 +614,7 @@ namespace Agentsii
         public static string CodexCmd() { return FindCli("codex", null); }
 
         // Claude Code: npm install (claude.cmd), or Anthropic's native installer (~/.local/bin/claude.exe).
-        public static string ClaudeCmd() { return FindCli("claude", new[] { Path.Combine(HomeDir, ".local", "bin") }); }
+        public static string ClaudeCmd() { return FindCli("claude", new[] { Path.Combine(ClaudeHome, ".local", "bin") }); }
 
         static void StopTree(Process p)
         {
@@ -685,6 +685,8 @@ namespace Agentsii
             psi.RedirectStandardInput = true;
             psi.RedirectStandardOutput = true;
             psi.RedirectStandardError = true;
+            psi.StandardOutputEncoding = Encoding.UTF8;
+            psi.StandardErrorEncoding = Encoding.UTF8;
             var outSb = new StringBuilder();
             var errSb = new StringBuilder();
             var p = Process.Start(psi);
@@ -1196,13 +1198,24 @@ namespace Agentsii
 
         // ---------- Claude Code (build with /define:CLAUDE) ----------
 
+        // The home folder exactly as Claude Code (Node's os.homedir) sees it: %USERPROFILE% on Windows, $HOME elsewhere.
+        // .NET's UserProfile folder can differ from %USERPROFILE%, and then Claude Code would not see our settings.
+        public static string ClaudeHome
+        {
+            get
+            {
+                var h = Env(IsWin ? "USERPROFILE" : "HOME").Trim();
+                return h.Length > 0 ? h : HomeDir;
+            }
+        }
+
         public static string ClaudeDir
         {
             get
             {
                 var d = Env("CLAUDE_CONFIG_DIR");
                 if (d.Trim().Length > 0) return d.Trim();
-                return Path.Combine(HomeDir, ".claude");
+                return Path.Combine(ClaudeHome, ".claude");
             }
         }
 
