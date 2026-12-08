@@ -1375,6 +1375,7 @@ namespace Agentsii
             // Claude Desktop (third-party inference, gateway). Imported once by the user from the Developer menu.
             var desk = new System.Collections.Specialized.OrderedDictionary();
             desk["inferenceProvider"] = "gateway";
+            desk["inferenceCredentialKind"] = "static"; // the window marks it required; without it the import still asks for it
             desk["inferenceGatewayBaseUrl"] = ApiRoot;
             desk["inferenceGatewayApiKey"] = key;
             desk["inferenceGatewayAuthScheme"] = "bearer";
