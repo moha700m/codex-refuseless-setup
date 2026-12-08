@@ -150,7 +150,7 @@ namespace Agentsii
             return new[,] { { "node", "Node.js" }, { "codex", "Codex CLI" }, { "config", "Codex settings" }, { "test", "Connection test" } };
         }
 
-        const string ClaudeDoneSub = "Open a new terminal and run claude. Your models are in /model. For the Claude desktop app, import the file below once.";
+        const string ClaudeDoneSub = "Open a new terminal and run claude. Your models are in /model.";
         const string ClaudeDoneHint = "Claude desktop app: Help > Troubleshooting > Enable Developer Mode, then Developer > Configure Third-Party Inference > Import configuration. Pick the file, click Apply Changes, then Relaunch now.";
 
         T U<T>(string name) where T : class { return ui[name] as T; }
@@ -184,6 +184,13 @@ namespace Agentsii
                 U<Button>("BtnSetup").Content = "Set up Claude";
                 U<TextBlock>("ProgTitle").Text = "Setting up Claude Code";
                 U<TextBlock>("DoneHint").Text = ClaudeDoneHint;
+                // The Claude done page has one more button and a longer hint: make it compact so Done fits without scrolling.
+                var badge = U<Ellipse>("DoneCircle").Parent as FrameworkElement;
+                if (badge != null) { badge.LayoutTransform = new ScaleTransform(0.72, 0.72); badge.Margin = new Thickness(0, 8, 0, 0); }
+                U<TextBlock>("DoneTitle").Margin = new Thickness(0, 12, 0, 0);
+                U<Border>("DoneCard").Margin = new Thickness(0, 16, 0, 0);
+                U<TextBlock>("DoneHint").Margin = new Thickness(10, 10, 10, 0);
+                U<Button>("BtnDesktop").Margin = new Thickness(0, 12, 0, 0);
             }
 
             timer.Interval = TimeSpan.FromMilliseconds(350);
