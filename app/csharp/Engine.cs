@@ -77,6 +77,7 @@ namespace Agentsii
         public string Fast = "";
         public string DesktopFile = "";
         public string Bridge = "";
+        public bool DesktopApplied;
         public List<string> Models = new List<string>();
     }
 
@@ -1385,6 +1386,13 @@ namespace Agentsii
         // labelOverride is what the model menu shows.
         public static string WriteDesktopFile(string key, List<string> models, string chosen, string fast, string baseUrl, Dictionary<string, string> routes)
         {
+            var path = Path.Combine(ClaudeDir, "claude-desktop-refuseless.json");
+            WriteUtf8NoBom(path, Json.Pretty(DesktopConfig(key, models, chosen, fast, baseUrl, routes)) + "\n");
+            return path;
+        }
+
+        public static System.Collections.Specialized.OrderedDictionary DesktopConfig(string key, List<string> models, string chosen, string fast, string baseUrl, Dictionary<string, string> routes)
+        {
             var desk = new System.Collections.Specialized.OrderedDictionary();
             desk["inferenceProvider"] = "gateway";
             desk["inferenceCredentialKind"] = "static"; // the window marks it required; without it the import still asks for it
@@ -1406,9 +1414,7 @@ namespace Agentsii
             desk["modelDiscoveryEnabled"] = false;
             // Auto mode's safety check would run on a Refuseless model instead of Claude: keep it off.
             desk["autoModeEnabled"] = false;
-            var path = Path.Combine(ClaudeDir, "claude-desktop-refuseless.json");
-            WriteUtf8NoBom(path, Json.Pretty(desk) + "\n");
-            return path;
+            return desk;
         }
 
         // Installs the local bridge for Claude Desktop and checks a real call through it. Returns the bridge URL.
@@ -1476,7 +1482,16 @@ namespace Agentsii
             var bridgeUrl = SetupDesktopBridge(key, ordered, chosen, w.Fast, f, routes, out bridgeOk);
             result.DesktopFile = WriteDesktopFile(key, ordered, chosen, w.Fast, bridgeUrl, routes);
             if (bridgeOk) result.Bridge = bridgeUrl;
-            Log("ok", "Wrote the Claude Desktop import file: " + result.DesktopFile);
+            Log("info", "Wrote a backup import file for Claude Desktop: " + result.DesktopFile);
+            // Apply it in Claude Desktop directly: no Developer mode, no import, no Apply Changes for the user.
+            try
+            {
+                var applied = DesktopApp.Apply(DesktopConfig(key, ordered, chosen, w.Fast, bridgeUrl, routes));
+                result.DesktopApplied = applied.Count > 0;
+                foreach (var d in applied) Log("ok", "Claude Desktop is set to Refuseless: " + d);
+                if (DesktopApp.Restarted) Log("ok", "Restarted Claude Desktop so it loads your models.");
+            }
+            catch (Exception e) { Log("warn", "Could not set up Claude Desktop automatically (" + e.Message + "). Import the file instead."); }
 
             Log("info", "Testing Claude Code itself...");
             var c = ClaudeSelfTest(chosen);

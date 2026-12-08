@@ -253,12 +253,25 @@ jobs:
           "---- bridge.log"; Get-Content "$bd\bridge.log"
           if ((Get-Content "$bd\bridge.log" -Raw) -match 'sk-test-123') { throw 'key in bridge.log' }
 
-          # --remove-bridge stops it and removes it from sign-in
+          # ---- Claude Desktop itself: configuration applied with no Developer mode / import ----
+          $lib = Join-Path $env:LOCALAPPDATA 'Claude-3p\configLibrary'
+          $eid = '7a3c9e52-1f4b-4d8a-b6e0-2c5d8f1a9e37'
+          "---- configLibrary"; Get-ChildItem $lib | Select-Object Name, Length | Format-Table -AutoSize | Out-String
+          $meta = Get-Content "$lib\_meta.json" -Raw | ConvertFrom-Json
+          if ($meta.appliedId -ne $eid -or @($meta.entries | Where-Object { $_.id -eq $eid }).Count -ne 1) { throw "Claude Desktop config not applied: $($meta | ConvertTo-Json -Compress)" }
+          $ent = Get-Content "$lib\$eid.json" -Raw | ConvertFrom-Json
+          if ($ent.inferenceGatewayBaseUrl -ne 'http://127.0.0.1:18181' -or @($ent.inferenceModels).Count -ne 4 -or $ent.deploymentMode -ne '3p' -or $ent.inferenceGatewayApiKey -ne 'sk-test-123') { throw 'Claude Desktop config entry wrong' }
+          if ($last -notmatch '"desktopApplied":true') { throw "desktopApplied not reported: $last" }
+          'Claude Desktop config: OK'
+
+          # --remove-bridge stops it, removes it from sign-in and takes the config out of Claude Desktop
           $p = Start-Process $exe -ArgumentList '--remove-bridge' -PassThru -Wait
           Start-Sleep 1
           if (Get-Process agentsii-bridge -ErrorAction SilentlyContinue) { throw 'bridge still running after --remove-bridge' }
           if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).'agentsii Claude bridge') { throw 'Run entry still there' }
           if (Test-Path $bd) { throw 'bridge folder still there' }
+          if (Test-Path "$lib\$eid.json") { throw 'Claude Desktop config entry still there' }
+          if ((Get-Content "$lib\_meta.json" -Raw | ConvertFrom-Json).appliedId -eq $eid) { throw 'Claude Desktop still set to the removed config' }
           'Claude Desktop bridge: OK'
 
 

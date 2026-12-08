@@ -99,7 +99,7 @@ namespace Agentsii
                     var s = Engine.Setup(key, model, models, ctx);
                     AddEvent(events, new Dictionary<string, object> {
                         { "t", "result" }, { "kind", "setup" }, { "ok", s.Ok }, { "tested", s.Tested }, { "default", s.Default },
-                        { "fast", s.Fast }, { "desktop", s.DesktopFile }, { "bridge", s.Bridge }, { "models", s.Models }, { "message", Engine.ProtectText(s.Message) } });
+                        { "fast", s.Fast }, { "desktop", s.DesktopFile }, { "bridge", s.Bridge }, { "desktopApplied", s.DesktopApplied }, { "models", s.Models }, { "message", Engine.ProtectText(s.Message) } });
                     return 0;
                 }
                 AddEvent(events, new Dictionary<string, object> { { "t", "result" }, { "kind", mode }, { "ok", false }, { "message", "Unknown worker mode." } });
@@ -145,6 +145,7 @@ namespace Agentsii
         Dictionary<string, object> pendingResult;
         bool busy;
         string desktopFile = "";
+        bool desktopApplied;
 
         static string[,] StepList()
         {
@@ -152,7 +153,8 @@ namespace Agentsii
             return new[,] { { "node", "Node.js" }, { "codex", "Codex CLI" }, { "config", "Codex settings" }, { "test", "Connection test" } };
         }
 
-        const string ClaudeDoneSub = "Open a new terminal and run claude. Your models are in /model.";
+        const string ClaudeDoneSub = "Claude desktop app: open it and pick a model. Claude Code: run claude in a new terminal (/model).";
+        const string ClaudeDoneHintReady = "Claude Desktop is set up and needs nothing else. If it still shows the sign-in screen, quit it fully (also from the tray icon) and open it again.";
         const string ClaudeDoneHint = "Claude desktop app: Help > Troubleshooting > Enable Developer Mode, then Developer > Configure Third-Party Inference > Import configuration. Pick the file, click Apply Changes, then Relaunch now.";
 
         T U<T>(string name) where T : class { return ui[name] as T; }
@@ -181,10 +183,10 @@ namespace Agentsii
             if (Brand.Claude)
             {
                 U<TextBlock>("KeyTitle").Text = "Claude Setup";
-                U<TextBlock>("KeySub").Text = "Use Refuseless models in Claude Code. Paste your API key and we do the rest.";
-                U<TextBlock>("ModelsSub").Text = "This becomes the default. All models stay available in Claude Code (/model).";
+                U<TextBlock>("KeySub").Text = "Use Refuseless models in the Claude desktop app and Claude Code. Paste your API key and we do the rest.";
+                U<TextBlock>("ModelsSub").Text = "This becomes the default. All models stay available in the Claude desktop app and in Claude Code (/model).";
                 U<Button>("BtnSetup").Content = "Set up Claude";
-                U<TextBlock>("ProgTitle").Text = "Setting up Claude Code";
+                U<TextBlock>("ProgTitle").Text = "Setting up Claude";
                 U<TextBlock>("DoneHint").Text = ClaudeDoneHint;
                 // The Claude done page has one more button and a longer hint: make it compact so Done fits without scrolling.
                 var badge = U<Ellipse>("DoneCircle").Parent as FrameworkElement;
@@ -247,8 +249,10 @@ namespace Agentsii
                 else if (shot == "done" && Brand.Claude)
                 {
                     desktopFile = System.IO.Path.Combine(Engine.ClaudeDir, "claude-desktop-refuseless.json");
+                    desktopApplied = true;
+                    U<TextBlock>("DoneHint").Text = ClaudeDoneHintReady;
                     ShowDone(true, "You're all set", ClaudeDoneSub,
-                        new[] { new[] { "Default model", "glm-5.3-abliterated" }, new[] { "Models added", "10" }, new[] { "Background model", "deepseek-v4.1-flash-abliterated-fast" }, new[] { "Claude Desktop", "Bridge running" }, new[] { "Connection test", "Passed" } });
+                        new[] { new[] { "Default model", "glm-5.3-abliterated" }, new[] { "Models added", "10" }, new[] { "Background model", "deepseek-v4.1-flash-abliterated-fast" }, new[] { "Claude Desktop", "Ready" }, new[] { "Connection test", "Passed" } });
                 }
                 else if (shot == "done")
                 {
@@ -612,8 +616,11 @@ namespace Agentsii
                 if (Brand.Claude)
                 {
                     desktopFile = S(res, "desktop");
+                    desktopApplied = B(res, "desktopApplied");
+                    bool bridge = S(res, "bridge").Length > 0;
+                    U<TextBlock>("DoneHint").Text = desktopApplied && bridge ? ClaudeDoneHintReady : ClaudeDoneHint;
                     var crows = new List<string[]> { new[] { "Default model", S(res, "default") }, new[] { "Models added", ms.Count.ToString() }, new[] { "Background model", S(res, "fast") },
-                        new[] { "Claude Desktop", S(res, "bridge").Length > 0 ? "Bridge running" : "Bridge not running (see log)" } };
+                        new[] { "Claude Desktop", !bridge ? "Not ready (see log)" : desktopApplied ? "Ready" : "Import the file below" } };
                     if (B(res, "tested"))
                     {
                         crows.Add(new[] { "Connection test", "Passed" });
@@ -682,7 +689,7 @@ namespace Agentsii
                 U<System.Windows.Shapes.Path>("DoneTick").Visibility = Visibility.Visible; U<TextBlock>("DoneBang").Visibility = Visibility.Collapsed;
                 U<Button>("BtnRetry").Visibility = Visibility.Collapsed;
                 U<TextBlock>("DoneHint").Visibility = Visibility.Visible;
-                U<Button>("BtnDesktop").Visibility = Brand.Claude && !string.IsNullOrEmpty(desktopFile) ? Visibility.Visible : Visibility.Collapsed;
+                U<Button>("BtnDesktop").Visibility = Brand.Claude && !desktopApplied && !string.IsNullOrEmpty(desktopFile) ? Visibility.Visible : Visibility.Collapsed;
             }
             else
             {
@@ -692,7 +699,7 @@ namespace Agentsii
                 // Settings may already be written: still offer the Claude Desktop file and how to import it.
                 bool desk = Brand.Claude && !string.IsNullOrEmpty(desktopFile) && File.Exists(desktopFile);
                 U<TextBlock>("DoneHint").Visibility = desk ? Visibility.Visible : Visibility.Collapsed;
-                U<Button>("BtnDesktop").Visibility = desk ? Visibility.Visible : Visibility.Collapsed;
+                U<Button>("BtnDesktop").Visibility = desk && !desktopApplied ? Visibility.Visible : Visibility.Collapsed;
             }
         }
     }

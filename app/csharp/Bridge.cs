@@ -239,10 +239,11 @@ namespace Agentsii
             return false;
         }
 
-        // "--remove-bridge": stop it, remove it from sign-in and delete its folder.
+        // "--remove-bridge": stop it, remove it from sign-in, delete its folder and take the setup out of Claude Desktop.
         public static int Remove()
         {
             StopRunning();
+            try { DesktopApp.Remove(); } catch { }
             if (Engine.IsWin)
             {
                 try
@@ -775,6 +776,202 @@ namespace Agentsii
             int st = i;
             while (i < s.Length && s[i] != ',' && s[i] != '}' && s[i] != ']' && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n') i++;
             return i > st;
+        }
+    }
+    // Puts the Refuseless setup straight into Claude Desktop, the way its own "Apply Changes" does: a saved configuration
+    // in Claude-3p\configLibrary (<id>.json) marked as applied in _meta.json. No Developer mode, no import for the user.
+    // Anthropic's docs: a key written unencrypted by a tool works, and the app encrypts it at its next launch.
+    // The app reads the files only at start, so a running Claude Desktop is closed and opened again.
+    public static class DesktopApp
+    {
+        public const string EntryId = "7a3c9e52-1f4b-4d8a-b6e0-2c5d8f1a9e37";
+        public const string EntryName = "Refuseless (agentsii)";
+        public static bool Restarted;
+
+        static string EnvDir(string name, string fallback)
+        {
+            var v = Environment.GetEnvironmentVariable(name);
+            return string.IsNullOrEmpty(v) || v.Trim().Length == 0 ? fallback : v.Trim();
+        }
+
+        // Where Claude Desktop (third-party mode) keeps its data on this device.
+        public static List<string> DataDirs()
+        {
+            var res = new List<string>();
+            var over = Environment.GetEnvironmentVariable("AGENTSII_CLAUDE3P_DIR");
+            if (!string.IsNullOrEmpty(over) && over.Trim().Length > 0) { res.Add(Path.GetFullPath(over.Trim())); return res; }
+            if (!Engine.IsWin)
+            {
+                var home = Engine.ClaudeHome;
+                res.Add(Environment.OSVersion.Platform == PlatformID.MacOSX || Directory.Exists("/Applications")
+                    ? Path.Combine(home, "Library", "Application Support", "Claude-3p")
+                    : Path.Combine(EnvDir("XDG_CONFIG_HOME", Path.Combine(home, ".config")), "Claude-3p"));
+                return res;
+            }
+            var local = EnvDir("LOCALAPPDATA", Path.Combine(Engine.ClaudeHome, @"AppData\Local"));
+            var roaming = EnvDir("APPDATA", Path.Combine(Engine.ClaudeHome, @"AppData\Roaming"));
+            var la = Path.Combine(local, "Claude-3p");
+            var ro = Path.Combine(roaming, "Claude-3p");
+            if (Directory.Exists(la)) res.Add(la);
+            else if (Directory.Exists(ro)) res.Add(ro); // an older version; the app moves this folder to %LOCALAPPDATA% itself
+            try
+            {
+                var pk = Path.Combine(local, "Packages");
+                if (Directory.Exists(pk))
+                    foreach (var pkg in Directory.GetDirectories(pk, "Claude_*"))
+                        foreach (var sub in new[] { @"LocalCache\Local\Claude-3p", @"LocalCache\Roaming\Claude-3p" })
+                        {
+                            var d = Path.Combine(pkg, sub);
+                            if (Directory.Exists(d)) res.Add(d);
+                        }
+            }
+            catch { }
+            if (res.Count == 0) res.Add(la);
+            return res;
+        }
+
+        static void WriteJson(string file, object o)
+        {
+            File.WriteAllText(file, Json.Pretty(o) + "\n", new UTF8Encoding(false));
+        }
+
+        // Writes the configuration into every Claude Desktop data folder and makes it the applied one. Returns the folders.
+        public static List<string> Apply(System.Collections.Specialized.OrderedDictionary config)
+        {
+            var cfg = new System.Collections.Specialized.OrderedDictionary();
+            foreach (System.Collections.DictionaryEntry e in config) cfg[e.Key] = e.Value;
+            // Open straight into this connection instead of the Claude.ai sign-in screen. The user can change it in the app.
+            cfg["deploymentMode"] = "3p";
+            cfg["disableDeploymentModeChooser"] = true; // the same for versions before deploymentMode
+
+            var running = FindRunning();
+            var relaunch = running.Count > 0 ? RelaunchCommand(running) : null;
+            if (running.Count > 0) Close(running);
+
+            var done = new List<string>();
+            foreach (var dir in DataDirs())
+            {
+                var lib = Path.Combine(dir, "configLibrary");
+                Directory.CreateDirectory(lib);
+                WriteJson(Path.Combine(lib, EntryId + ".json"), cfg);
+                var metaFile = Path.Combine(lib, "_meta.json");
+                Dictionary<string, object> meta = null;
+                if (File.Exists(metaFile))
+                {
+                    var bak = Path.Combine(lib, "_meta.before-agentsii.json");
+                    if (!File.Exists(bak)) File.Copy(metaFile, bak);
+                    meta = Json.Parse(File.ReadAllText(metaFile)) as Dictionary<string, object>;
+                }
+                if (meta == null) meta = new Dictionary<string, object>();
+                var entries = new List<object>();
+                var old = Json.Get(meta, "entries") as object[];
+                if (old != null) foreach (var en in old) if (!EntryId.Equals(Json.Get(en, "id") as string)) entries.Add(en);
+                var mine = new System.Collections.Specialized.OrderedDictionary();
+                mine["id"] = EntryId;
+                mine["name"] = EntryName;
+                entries.Add(mine);
+                meta["appliedId"] = EntryId;
+                meta["entries"] = entries;
+                WriteJson(metaFile, meta);
+                done.Add(dir);
+            }
+
+            Restarted = false;
+            if (relaunch != null)
+            {
+                try { Process.Start(relaunch[0], relaunch[1]); Restarted = true; } catch { }
+            }
+            return done;
+        }
+
+        // "--remove-bridge": take our configuration out again and give the applied slot back.
+        public static void Remove()
+        {
+            foreach (var dir in DataDirs())
+            {
+                var lib = Path.Combine(dir, "configLibrary");
+                var metaFile = Path.Combine(lib, "_meta.json");
+                try
+                {
+                    var f = Path.Combine(lib, EntryId + ".json");
+                    if (File.Exists(f)) File.Delete(f);
+                    if (!File.Exists(metaFile)) continue;
+                    var meta = Json.Parse(File.ReadAllText(metaFile)) as Dictionary<string, object>;
+                    if (meta == null) continue;
+                    var entries = new List<object>();
+                    var old = Json.Get(meta, "entries") as object[];
+                    if (old != null) foreach (var en in old) if (!EntryId.Equals(Json.Get(en, "id") as string)) entries.Add(en);
+                    meta["entries"] = entries;
+                    if (EntryId.Equals(Json.Get(meta, "appliedId") as string))
+                    {
+                        if (entries.Count > 0) meta["appliedId"] = Json.Get(entries[0], "id"); else meta.Remove("appliedId");
+                    }
+                    WriteJson(metaFile, meta);
+                }
+                catch { }
+            }
+        }
+
+        // ---------- the running app ----------
+
+        static string ProcPath(Process p)
+        {
+            try { return p.MainModule.FileName; } catch { return null; }
+        }
+
+        // Claude Desktop only (Store/MSIX or the per-user install), never the Claude Code CLI, which is also claude.exe.
+        static List<Process> FindRunning()
+        {
+            var res = new List<Process>();
+            if (!Engine.IsWin) return res;
+            foreach (var p in Process.GetProcessesByName("Claude"))
+            {
+                var path = ProcPath(p);
+                if (path == null) continue;
+                if (path.IndexOf(@"\WindowsApps\Claude_", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    path.IndexOf(@"\AnthropicClaude\", StringComparison.OrdinalIgnoreCase) >= 0) res.Add(p);
+            }
+            return res;
+        }
+
+        // How to open it again: the Store/MSIX app through its app ID, the per-user install through its launcher.
+        static string[] RelaunchCommand(List<Process> procs)
+        {
+            foreach (var p in procs)
+            {
+                var path = ProcPath(p);
+                if (path == null) continue;
+                var m = Regex.Match(path, @"^(.*\\WindowsApps\\(Claude)_[^\\]*__([a-z0-9]+))\\", RegexOptions.IgnoreCase);
+                if (m.Success)
+                {
+                    string appId = "Claude";
+                    try
+                    {
+                        var man = File.ReadAllText(Path.Combine(m.Groups[1].Value, "AppxManifest.xml"));
+                        var am = Regex.Match(man, @"<Application\s[^>]*\bId=""([^""]+)""");
+                        if (am.Success) appId = am.Groups[1].Value;
+                    }
+                    catch { }
+                    return new[] { "explorer.exe", "shell:AppsFolder\\" + m.Groups[2].Value + "_" + m.Groups[3].Value + "!" + appId };
+                }
+                var i = path.IndexOf(@"\AnthropicClaude\", StringComparison.OrdinalIgnoreCase);
+                if (i >= 0)
+                {
+                    var stub = Path.Combine(path.Substring(0, i), @"AnthropicClaude\claude.exe");
+                    return new[] { File.Exists(stub) ? stub : path, "" };
+                }
+            }
+            return null;
+        }
+
+        static void Close(List<Process> procs)
+        {
+            foreach (var p in procs) { try { if (p.MainWindowHandle != IntPtr.Zero) p.CloseMainWindow(); } catch { } }
+            var until = DateTime.UtcNow.AddSeconds(6);
+            while (DateTime.UtcNow < until && procs.Any(p => { try { return !p.HasExited; } catch { return false; } })) Thread.Sleep(300);
+            // It keeps running in the tray after its window closes: end it so it reads the new configuration at start.
+            foreach (var p in FindRunning()) { try { p.Kill(); p.WaitForExit(5000); } catch { } }
+            Thread.Sleep(500);
         }
     }
 }

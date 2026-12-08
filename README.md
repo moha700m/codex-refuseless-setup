@@ -17,7 +17,7 @@ Connects **OpenAI Codex** (the desktop app and the CLI) to **Refuseless**. You o
 
 ## Claude version: agentsii-Claude-Setup.exe
 
-Puts your **Refuseless** models into **Claude Code** (Anthropic's coding agent) and makes a one-time import file for the
+Puts your **Refuseless** models into **Claude Code** (Anthropic's coding agent) and into the
 **Claude desktop app**. Same app, same steps: paste your Refuseless key, choose a model, click **Set up Claude**.
 
 **Download:** [agentsii-Claude-Setup.exe](https://github.com/moha700m/codex-refuseless-setup/releases/latest/download/agentsii-Claude-Setup.exe)
@@ -54,14 +54,22 @@ What it does:
      It logs request lines (no content) to `%LOCALAPPDATA%\agentsii\bridge.log`.
    - To remove it, run `agentsii-Claude-Setup.exe --remove-bridge`.
 
-   Setup writes `~/.claude/claude-desktop-refuseless.json` (gateway URL `http://127.0.0.1:47821`, your key, the aliases).
-   Import it once in the Claude desktop app:
+   - **Nothing to do in Claude Desktop.** Setup saves the configuration in Claude Desktop's own configuration
+     library (`%LOCALAPPDATA%\Claude-3p\configLibrary\`, plus the Store app's folder if it has one). It marks it as
+     applied, the same as **Apply Changes** in the app. The entry is called "Refuseless (agentsii)". It uses
+     `deploymentMode: 3p`, so the app opens straight into it instead of the Claude.ai sign-in screen. If Claude Desktop
+     is running, setup closes it and opens it again, because the app reads its configuration only at start. The key is
+     written unencrypted, and Claude Desktop encrypts it at its next launch (Anthropic's documented behavior for tools
+     that write the key). Developer mode is not needed.
+   - `--remove-bridge` also removes this entry and gives the applied slot back to your previous configuration.
+
+   As a fallback, setup also writes `~/.claude/claude-desktop-refuseless.json`. You can import it by hand:
    1. **Help > Troubleshooting > Enable Developer Mode**
    2. **Developer > Configure Third-Party Inference**
    3. Open the configuration picker (top right) and choose **Import configuration...**
    4. Pick the file, then click **Apply Changes** and **Relaunch now**.
 
-   The done screen has a button that shows the file. The file contains your key, so don't share it.
+   The file contains your key, so don't share it.
 
 After setup, open a new terminal and run `claude`. Switch models with `/model`.
 
