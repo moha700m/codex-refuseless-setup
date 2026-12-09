@@ -61,7 +61,14 @@ What it does:
      is running, setup closes it and opens it again, because the app reads its configuration only at start. The key is
      written unencrypted, and Claude Desktop encrypts it at its next launch (Anthropic's documented behavior for tools
      that write the key). Developer mode is not needed.
-   - `--remove-bridge` also removes this entry and gives the applied slot back to your previous configuration.
+   - `--remove-bridge` also removes this entry. Claude Desktop then goes back to the configuration that was applied
+     before setup, or to the Claude.ai sign-in if there was none.
+
+   **Back to your Claude account (and back again):** open `agentsii-Claude-Setup.exe` and click
+   **Use my Claude account instead** under Continue. Claude Desktop restarts on the Claude.ai sign-in. Claude Code gets
+   back the settings it had before setup; if it asks, sign in with `/login`. Your Refuseless setup is kept. The same link
+   then reads **Switch Claude back to Refuseless**, which needs no key. From a terminal, use `--use-claude-account` or
+   `--use-refuseless`.
 
    As a fallback, setup also writes `~/.claude/claude-desktop-refuseless.json`. You can import it by hand:
    1. **Help > Troubleshooting > Enable Developer Mode**

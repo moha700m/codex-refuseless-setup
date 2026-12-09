@@ -239,6 +239,24 @@ namespace Agentsii
             return false;
         }
 
+        // Start the installed bridge if it does not answer (used when switching Claude back to Refuseless).
+        public static bool EnsureRunning()
+        {
+            var c = LoadConfig();
+            if (WaitHealthy(c.Port, 1)) return true;
+            if (!Engine.IsWin || !File.Exists(ExePath)) return false;
+            try
+            {
+                var psi = new ProcessStartInfo(ExePath, "--bridge");
+                psi.UseShellExecute = true;
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                psi.WorkingDirectory = Dir;
+                Process.Start(psi);
+            }
+            catch { return false; }
+            return WaitHealthy(c.Port, 15);
+        }
+
         // "--remove-bridge": stop it, remove it from sign-in, delete its folder and take the setup out of Claude Desktop.
         public static int Remove()
         {
@@ -884,7 +902,8 @@ namespace Agentsii
             return done;
         }
 
-        // "--remove-bridge": take our configuration out again and give the applied slot back.
+        // "--remove-bridge": take our configuration out again. The applied slot goes back to what was applied before
+        // setup, if that configuration is still there; otherwise nothing is applied and the app opens the Claude.ai sign-in.
         public static void Remove()
         {
             foreach (var dir in DataDirs())
@@ -904,12 +923,104 @@ namespace Agentsii
                     meta["entries"] = entries;
                     if (EntryId.Equals(Json.Get(meta, "appliedId") as string))
                     {
-                        if (entries.Count > 0) meta["appliedId"] = Json.Get(entries[0], "id"); else meta.Remove("appliedId");
+                        string before = null;
+                        try
+                        {
+                            var bak = Path.Combine(lib, "_meta.before-agentsii.json");
+                            if (File.Exists(bak)) before = Json.Get(Json.Parse(File.ReadAllText(bak)), "appliedId") as string;
+                        }
+                        catch { }
+                        if (before != null && entries.Any(en => before.Equals(Json.Get(en, "id") as string))) meta["appliedId"] = before;
+                        else meta.Remove("appliedId");
                     }
                     WriteJson(metaFile, meta);
                 }
                 catch { }
             }
+        }
+
+        static bool HasMeta(string dir) { return File.Exists(Path.Combine(dir, "configLibrary", "_meta.json")); }
+        static bool HasEntry(string dir) { return File.Exists(Path.Combine(dir, "configLibrary", EntryId + ".json")); }
+
+        // Setup has put our configuration on this device (applied or not).
+        public static bool Installed() { return DataDirs().Any(d => HasEntry(d)); }
+
+        // Claude Desktop opens with our configuration.
+        public static bool Applied()
+        {
+            foreach (var dir in DataDirs())
+            {
+                if (!HasMeta(dir)) continue;
+                try
+                {
+                    var meta = Json.Parse(File.ReadAllText(Path.Combine(dir, "configLibrary", "_meta.json")));
+                    if (EntryId.Equals(Json.Get(meta, "appliedId") as string)) return true;
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        // Switch Claude Desktop between the user's Claude.ai account and our Refuseless configuration, and restart it if
+        // it is open. Account: nothing is applied, so the app opens the Claude.ai sign-in (our entry is also set to
+        // deploymentMode 1p, which the app documents as "always Claude.ai sign-in"). Refuseless: our entry is applied
+        // again with deploymentMode 3p. Our entry and the bridge stay, so switching back needs no key. Returns the folders.
+        public static List<string> Switch(bool refuseless)
+        {
+            var dirs = DataDirs().Where(d => refuseless ? HasEntry(d) : (HasMeta(d) || HasEntry(d))).ToList();
+            Restarted = false;
+            if (dirs.Count == 0) return dirs;
+
+            var running = FindRunning();
+            var relaunch = running.Count > 0 ? RelaunchCommand(running) : null;
+            if (running.Count > 0) Close(running);
+
+            var done = new List<string>();
+            foreach (var dir in dirs)
+            {
+                var lib = Path.Combine(dir, "configLibrary");
+                try
+                {
+                    var entryFile = Path.Combine(lib, EntryId + ".json");
+                    if (File.Exists(entryFile))
+                    {
+                        // Change only these two keys: the app has encrypted the key in this file and it must stay as it is.
+                        var entry = Json.Parse(File.ReadAllText(entryFile)) as Dictionary<string, object>;
+                        if (entry != null)
+                        {
+                            entry["deploymentMode"] = refuseless ? "3p" : "1p";
+                            entry["disableDeploymentModeChooser"] = refuseless;
+                            WriteJson(entryFile, entry);
+                        }
+                    }
+                    var metaFile = Path.Combine(lib, "_meta.json");
+                    Dictionary<string, object> meta = null;
+                    if (File.Exists(metaFile)) meta = Json.Parse(File.ReadAllText(metaFile)) as Dictionary<string, object>;
+                    if (meta == null) meta = new Dictionary<string, object>();
+                    if (refuseless)
+                    {
+                        var entries = new List<object>();
+                        var old = Json.Get(meta, "entries") as object[];
+                        if (old != null) foreach (var en in old) if (!EntryId.Equals(Json.Get(en, "id") as string)) entries.Add(en);
+                        var mine = new System.Collections.Specialized.OrderedDictionary();
+                        mine["id"] = EntryId;
+                        mine["name"] = EntryName;
+                        entries.Add(mine);
+                        meta["entries"] = entries;
+                        meta["appliedId"] = EntryId;
+                    }
+                    else meta.Remove("appliedId");
+                    WriteJson(metaFile, meta);
+                    done.Add(dir);
+                }
+                catch { }
+            }
+
+            if (relaunch != null)
+            {
+                try { Process.Start(relaunch[0], relaunch[1]); Restarted = true; } catch { }
+            }
+            return done;
         }
 
         // ---------- the running app ----------

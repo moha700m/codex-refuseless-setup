@@ -264,6 +264,24 @@ jobs:
           if ($last -notmatch '"desktopApplied":true') { throw "desktopApplied not reported: $last" }
           'Claude Desktop config: OK'
 
+          # ---- "Use my Claude account" and back to Refuseless (no key needed) ----
+          $p = Start-Process $exe -ArgumentList '--use-claude-account' -PassThru -Wait
+          $j = Get-Content "$h\.claude\settings.json" -Raw | ConvertFrom-Json
+          if ($j.env.ANTHROPIC_BASE_URL -or $j.env.ANTHROPIC_AUTH_TOKEN -or $j.modelPicker -or $j.model) { throw 'account: Refuseless still in settings.json' }
+          if ($j.env.ANTHROPIC_API_KEY -ne 'sk-ant-old' -or $j.env.MY_VAR -ne 'keep' -or $j.theme -ne 'dark' -or -not $j.permissions) { throw 'account: original settings not back' }
+          if (-not (Test-Path "$h\.claude\settings.agentsii.json")) { throw 'account: Refuseless values not kept' }
+          if ((Get-Content "$lib\_meta.json" -Raw | ConvertFrom-Json).appliedId) { throw 'account: Claude Desktop still has a configuration applied' }
+          if ((Get-Content "$lib\$eid.json" -Raw | ConvertFrom-Json).deploymentMode -ne '1p') { throw 'account: entry not set to 1p' }
+          $p = Start-Process $exe -ArgumentList '--use-refuseless' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "--use-refuseless exit $($p.ExitCode)" }
+          $j = Get-Content "$h\.claude\settings.json" -Raw | ConvertFrom-Json
+          if ($j.env.ANTHROPIC_BASE_URL -ne 'http://127.0.0.1:18080' -or $j.env.ANTHROPIC_AUTH_TOKEN -ne 'sk-test-123' -or $j.model -ne 'deepseek-v4.1-flash-fast' -or $j.env.ANTHROPIC_API_KEY) { throw 'refuseless: settings.json not switched back' }
+          if ($j.env.MY_VAR -ne 'keep' -or $j.theme -ne 'dark' -or @($j.modelPicker.options).Count -ne 4) { throw 'refuseless: settings lost' }
+          if ((Get-Content "$lib\_meta.json" -Raw | ConvertFrom-Json).appliedId -ne $eid) { throw 'refuseless: Claude Desktop config not applied again' }
+          if ((Get-Content "$lib\$eid.json" -Raw | ConvertFrom-Json).deploymentMode -ne '3p') { throw 'refuseless: entry not set to 3p' }
+          if ((Invoke-RestMethod http://127.0.0.1:18181/agentsii/health).ok -ne $true) { throw 'refuseless: bridge not running' }
+          'Switch to the Claude account and back: OK'
+
           # --remove-bridge stops it, removes it from sign-in and takes the config out of Claude Desktop
           $p = Start-Process $exe -ArgumentList '--remove-bridge' -PassThru -Wait
           Start-Sleep 1

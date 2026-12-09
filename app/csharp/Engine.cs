@@ -1379,6 +1379,102 @@ namespace Agentsii
             return res;
         }
 
+        // ---------- switching Claude Code between the user's Claude account and Refuseless ----------
+
+        // Every settings.json key that setup sets or removes.
+        static readonly string[] SwitchEnv = {
+            "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+            "ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",
+            "CLAUDE_CODE_DISABLE_THINKING", "CLAUDE_CODE_EFFORT_LEVEL",
+            "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_SUBAGENT_MODEL" };
+        static readonly string[] SwitchTop = { "model", "modelPicker", "apiKeyHelper" };
+
+        public static string ClaudeSwitchFile { get { return Path.Combine(ClaudeDir, "settings.agentsii.json"); } }
+
+        static Dictionary<string, object> ReadJsonObject(string file)
+        {
+            try { if (File.Exists(file)) return Json.Parse(File.ReadAllText(file)) as Dictionary<string, object>; }
+            catch { }
+            return null;
+        }
+
+        // Copy the switch keys from one settings object to another: a key the source lacks is removed.
+        static void CopySwitchKeys(Dictionary<string, object> from, Dictionary<string, object> to)
+        {
+            var fenv = (from == null ? null : Json.Get(from, "env")) as Dictionary<string, object>;
+            var tenv = Json.Get(to, "env") as Dictionary<string, object>;
+            if (tenv == null) tenv = new Dictionary<string, object>();
+            foreach (var k in SwitchEnv)
+            {
+                object v;
+                if (fenv != null && fenv.TryGetValue(k, out v)) tenv[k] = v; else tenv.Remove(k);
+            }
+            if (tenv.Count > 0) to["env"] = tenv; else to.Remove("env");
+            foreach (var k in SwitchTop)
+            {
+                object v;
+                if (from != null && from.TryGetValue(k, out v)) to[k] = v; else to.Remove(k);
+            }
+        }
+
+        public static bool ClaudeCodeOnRefuseless()
+        {
+            var root = ReadJsonObject(Path.Combine(ClaudeDir, "settings.json"));
+            var url = Json.Get(Json.Get(root, "env"), "ANTHROPIC_BASE_URL") as string;
+            return url != null && url.TrimEnd('/').Equals(ApiRoot, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Account: keep setup's values in settings.agentsii.json, then put back what settings.json had before setup
+        // (or remove the keys), so Claude Code uses the account it is signed in with (/login). Refuseless: put the kept
+        // values back. Other settings stay. Returns false when there is nothing to switch.
+        public static bool SwitchClaudeCode(bool refuseless)
+        {
+            var file = Path.Combine(ClaudeDir, "settings.json");
+            var root = ReadJsonObject(file);
+            if (refuseless)
+            {
+                var kept = ReadJsonObject(ClaudeSwitchFile);
+                if (kept == null) return false;
+                if (root == null) root = new Dictionary<string, object>();
+                CopySwitchKeys(kept, root);
+            }
+            else
+            {
+                if (root == null || !ClaudeCodeOnRefuseless()) return false;
+                var kept = new Dictionary<string, object>();
+                CopySwitchKeys(root, kept);
+                WriteUtf8NoBom(ClaudeSwitchFile, Json.Pretty(kept) + "\n");
+                CopySwitchKeys(ReadJsonObject(Path.Combine(ClaudeDir, "settings.before-agentsii.json")), root);
+            }
+            WriteUtf8NoBom(file, Json.Pretty(root) + "\n");
+            return true;
+        }
+
+        public class SwitchResult { public bool Desktop, DesktopRestarted, Code, BridgeOk = true; }
+
+        // "Use my Claude account" / "Switch back to Refuseless" for Claude Desktop and Claude Code together.
+        public static SwitchResult SwitchClaude(bool refuseless)
+        {
+            var r = new SwitchResult();
+            if (refuseless && DesktopApp.Installed()) r.BridgeOk = Bridge.EnsureRunning();
+            r.Desktop = DesktopApp.Switch(refuseless).Count > 0;
+            r.DesktopRestarted = DesktopApp.Restarted;
+            r.Code = SwitchClaudeCode(refuseless);
+            Log("info", "Switched Claude to " + (refuseless ? "Refuseless" : "the Claude account") + ": Claude Desktop " +
+                (r.Desktop ? (r.DesktopRestarted ? "switched and restarted" : "switched") : "not set up") + ", Claude Code " +
+                (r.Code ? "switched" : "unchanged") + (r.BridgeOk ? "" : ", the bridge did not start") + ".");
+            return r;
+        }
+
+        // true: Claude is on Refuseless now. false: it is on the account and can go back to Refuseless. null: not set up.
+        public static bool? ClaudeOnRefuseless()
+        {
+            if (ClaudeCodeOnRefuseless() || DesktopApp.Applied()) return true;
+            if (DesktopApp.Installed() || File.Exists(ClaudeSwitchFile)) return false;
+            return null;
+        }
+
         // Claude Desktop (third-party inference, gateway). Imported once by the user from the Developer menu.
         // Claude Desktop only accepts model names that look like Anthropic models (claude-...) and rejects names
         // containing glm, deepseek, kimi, qwen and the like. So each Refuseless model is listed under a Claude-style

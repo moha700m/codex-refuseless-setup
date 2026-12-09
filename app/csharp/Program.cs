@@ -51,6 +51,9 @@ namespace Agentsii
             Engine.Init();
             if (args.Contains("--bridge")) return Bridge.Run();          // the local relay for Claude Desktop
             if (args.Contains("--remove-bridge")) return Bridge.Remove(); // stop it and remove it from sign-in
+            // Claude Desktop and Claude Code: back to the user's Claude account, or back to Refuseless (no key needed).
+            if (args.Contains("--use-claude-account")) { Engine.SwitchClaude(false); return 0; }
+            if (args.Contains("--use-refuseless")) { var sr = Engine.SwitchClaude(true); return sr.Desktop || sr.Code ? 0 : 1; }
             string mode = ArgValue(args, "--worker");
             if (mode == null) mode = Environment.GetEnvironmentVariable("AGENTSII_WORKER");
             if (!string.IsNullOrEmpty(mode))
@@ -167,7 +170,7 @@ namespace Agentsii
                 "ModelsSub","ModelsWarn","ModelsCount","ModelList","BtnSetup","BtnBackModels",
                 "ProgTitle","ProgSub","StepsPanel","LogScroll","LogText",
                 "DoneCircle","DoneTick","DoneBang","DoneTitle","DoneSub","DoneCard","DoneInfo","DoneHint","BtnDone","BtnRetry",
-                "KeyTitle","KeySub","BtnDesktop" })
+                "KeyTitle","KeySub","BtnDesktop","BtnSwitch" })
             {
                 ui[n] = (FrameworkElement)Window.FindName(n);
             }
@@ -209,6 +212,8 @@ namespace Agentsii
             U<Button>("BtnDone").Click += (s, e) => Window.Close();
             U<Button>("BtnRetry").Click += (s, e) => { ShowPage("PageKey"); ClearKeyError(); };
             U<Button>("BtnDesktop").Click += (s, e) => ShowDesktopFile();
+            U<Button>("BtnSwitch").Click += (s, e) => DoSwitch();
+            RefreshSwitch();
 
             Window.Closing += (s, e) =>
             {
@@ -293,6 +298,74 @@ namespace Agentsii
         {
             foreach (var p in new[] { "PageKey", "PageModels", "PageProgress", "PageDone" })
                 ui[p].Visibility = p == name ? Visibility.Visible : Visibility.Collapsed;
+            if (name == "PageKey") RefreshSwitch();
+        }
+
+        // ---------- Claude: switch between the user's Claude account and Refuseless ----------
+
+        bool? switchState; // true: Claude is on Refuseless now. false: on the account, can go back. null: not set up.
+
+        void RefreshSwitch()
+        {
+            var b = U<Button>("BtnSwitch");
+            switchState = null;
+            if (Brand.Claude) { try { switchState = Engine.ClaudeOnRefuseless(); } catch { } }
+            if (switchState == null) { b.Visibility = Visibility.Collapsed; return; }
+            b.Content = switchState.Value ? "Use my Claude account instead" : "Switch Claude back to Refuseless";
+            b.Visibility = Visibility.Visible;
+        }
+
+        void DoSwitch()
+        {
+            if (busy || switchState == null) return;
+            bool toRefuseless = !switchState.Value;
+            var q = toRefuseless
+                ? "Switch the Claude desktop app and Claude Code back to Refuseless?\n\nClaude Desktop restarts if it is open."
+                : "Switch the Claude desktop app and Claude Code back to your Claude account?\n\nClaude Desktop restarts if it is open. Your Refuseless setup is kept, so you can switch back here at any time.";
+            if (MessageBox.Show(q, Brand.AppName, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            busy = true;
+            var b = U<Button>("BtnSwitch");
+            b.IsEnabled = false;
+            b.Content = "Switching...";
+            U<Button>("BtnContinue").IsEnabled = false;
+            var t = new Thread(() =>
+            {
+                Engine.SwitchResult r = null;
+                string err = null;
+                try { r = Engine.SwitchClaude(toRefuseless); }
+                catch (Exception ex) { err = ex.Message; }
+                Window.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    busy = false;
+                    b.IsEnabled = true;
+                    U<Button>("BtnContinue").IsEnabled = true;
+                    RefreshSwitch();
+                    if (err != null) MessageBox.Show("Could not switch: " + err, Brand.AppName, MessageBoxButton.OK, MessageBoxImage.Error);
+                    else MessageBox.Show(SwitchDoneText(toRefuseless, r), Brand.AppName, MessageBoxButton.OK, MessageBoxImage.Information);
+                }));
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        static string SwitchDoneText(bool toRefuseless, Engine.SwitchResult r)
+        {
+            var sb = new StringBuilder();
+            if (toRefuseless)
+            {
+                sb.Append("Done. Claude uses Refuseless again.\n\n");
+                if (r.Desktop) sb.Append(r.DesktopRestarted ? "Claude Desktop was restarted with your Refuseless models.\n" : "Claude Desktop: open it and pick a model.\n");
+                if (r.Code) sb.Append("Claude Code: open a new terminal and run claude.\n");
+                if (!r.BridgeOk) sb.Append("\nThe local bridge did not start. If Claude Desktop cannot connect, run this setup again with your key.\n");
+            }
+            else
+            {
+                sb.Append("Done. Claude uses your Claude account again.\n\n");
+                if (r.Desktop) sb.Append(r.DesktopRestarted ? "Claude Desktop was restarted. Sign in with your Claude account if it asks.\n" : "Claude Desktop: open it and sign in with your Claude account if it asks.\n");
+                if (r.Code) sb.Append("Claude Code: open a new terminal and run claude. If it asks, sign in with /login.\n");
+                sb.Append("\nTo use Refuseless again, open this app and click \"Switch Claude back to Refuseless\".");
+            }
+            return sb.ToString().TrimEnd();
         }
 
         void ToggleShow()
