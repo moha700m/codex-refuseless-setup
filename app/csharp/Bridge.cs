@@ -1,8 +1,8 @@
 // agentsii Claude bridge -- a small local relay for the Claude desktop app.
 // Claude Desktop (third-party inference, gateway mode) only accepts model names that look like Anthropic models
-// ("claude-..."), and it rejects names such as glm, deepseek, kimi or qwen. So the Desktop import file lists each
-// Refuseless model under a Claude-style route name (claude-sonnet-agentsii-NNNN), points Claude Desktop at this relay on
-// 127.0.0.1, and the relay puts the real Refuseless model ID back into each request before forwarding it.
+// ("claude-..."), and it rejects names such as glm, deepseek, kimi or qwen. So the configuration of Claude (Refuseless)
+// lists each Refuseless model under a Claude-style route name (claude-sonnet-agentsii-NNNN), points the app at this relay
+// on 127.0.0.1, and the relay puts the real Refuseless model ID back into each request before forwarding it.
 // The relay stores no key: Claude Desktop sends the user's key with every request and the relay passes it on.
 // Runs as "agentsii-bridge.exe --bridge" (started at sign-in from HKCU\...\Run). C# 5, .NET Framework 4.8.
 using System;
@@ -156,8 +156,10 @@ namespace Agentsii
 
         public static void StopRunning()
         {
+            int self = Process.GetCurrentProcess().Id;
             foreach (var p in Process.GetProcessesByName(ProcName))
             {
+                if (p.Id == self) continue;
                 try { p.Kill(); p.WaitForExit(5000); } catch { }
             }
         }
@@ -257,11 +259,13 @@ namespace Agentsii
             return WaitHealthy(c.Port, 15);
         }
 
-        // "--remove-bridge": stop it, remove it from sign-in, delete its folder and take the setup out of Claude Desktop.
+        // "--remove-bridge": remove Claude (Refuseless) (the app copy, its data and its shortcuts) and the bridge (stop it,
+        // remove it from sign-in, delete %LOCALAPPDATA%\agentsii), and take an older setup out of the user's own Claude app.
         public static int Remove()
         {
+            try { ClaudeCopy.Remove(); } catch { }
             StopRunning();
-            try { DesktopApp.Remove(); } catch { }
+            try { DesktopApp.Remove(true); } catch { }
             if (Engine.IsWin)
             {
                 try
@@ -271,7 +275,7 @@ namespace Agentsii
                 }
                 catch { }
             }
-            for (int i = 0; i < 5; i++)
+            for (int i = 0; i < 20; i++)
             {
                 try { if (Directory.Exists(Dir)) Directory.Delete(Dir, true); break; }
                 catch { Thread.Sleep(500); }
@@ -318,6 +322,7 @@ namespace Agentsii
 
         public static int Run()
         {
+            try { ClaudeCopy.GuardRunKey(); } catch { } // at sign-in: the user's own Claude entry stays theirs
             ServicePointManager.DefaultConnectionLimit = 64;
             ServicePointManager.Expect100Continue = false;
             var c = Cfg();
@@ -796,10 +801,11 @@ namespace Agentsii
             return i > st;
         }
     }
-    // Puts the Refuseless setup straight into Claude Desktop, the way its own "Apply Changes" does: a saved configuration
-    // in Claude-3p\configLibrary (<id>.json) marked as applied in _meta.json. No Developer mode, no import for the user.
-    // Anthropic's docs: a key written unencrypted by a tool works, and the app encrypts it at its next launch.
-    // The app reads the files only at start, so a running Claude Desktop is closed and opened again.
+    // Claude Desktop's saved configurations: Claude-3p\configLibrary (<id>.json), with the applied one named in _meta.json,
+    // the way the app's own "Apply Changes" stores them. Anthropic's docs: a key written unencrypted by a tool works, and
+    // the app encrypts it at its next launch.
+    // Setup writes the Refuseless configuration only into Claude (Refuseless), the separate copy (ClaudeCopy). Older
+    // versions wrote it into the user's own Claude app; DataDirs and Remove find and take that out again.
     public static class DesktopApp
     {
         public const string EntryId = "7a3c9e52-1f4b-4d8a-b6e0-2c5d8f1a9e37";
@@ -812,7 +818,7 @@ namespace Agentsii
             return string.IsNullOrEmpty(v) || v.Trim().Length == 0 ? fallback : v.Trim();
         }
 
-        // Where Claude Desktop (third-party mode) keeps its data on this device.
+        // Where the user's own Claude app (third-party mode) keeps its data on this device.
         public static List<string> DataDirs()
         {
             var res = new List<string>();
@@ -853,99 +859,92 @@ namespace Agentsii
             File.WriteAllText(file, Json.Pretty(o) + "\n", new UTF8Encoding(false));
         }
 
-        // Writes the configuration into every Claude Desktop data folder and makes it the applied one. Returns the folders.
-        public static List<string> Apply(System.Collections.Specialized.OrderedDictionary config)
+        // Saves the configuration in one Claude-3p folder as our entry and makes it the applied one; other entries stay.
+        public static void WriteLibrary(string dir, System.Collections.Specialized.OrderedDictionary cfg)
         {
-            var cfg = new System.Collections.Specialized.OrderedDictionary();
-            foreach (System.Collections.DictionaryEntry e in config) cfg[e.Key] = e.Value;
-            // Open straight into this connection instead of the Claude.ai sign-in screen. The user can change it in the app.
-            cfg["deploymentMode"] = "3p";
-            cfg["disableDeploymentModeChooser"] = true; // the same for versions before deploymentMode
-
-            var running = FindRunning();
-            var relaunch = running.Count > 0 ? RelaunchCommand(running) : null;
-            if (running.Count > 0) Close(running);
-
-            var done = new List<string>();
-            foreach (var dir in DataDirs())
-            {
-                var lib = Path.Combine(dir, "configLibrary");
-                Directory.CreateDirectory(lib);
-                WriteJson(Path.Combine(lib, EntryId + ".json"), cfg);
-                var metaFile = Path.Combine(lib, "_meta.json");
-                Dictionary<string, object> meta = null;
-                if (File.Exists(metaFile))
-                {
-                    var bak = Path.Combine(lib, "_meta.before-agentsii.json");
-                    if (!File.Exists(bak)) File.Copy(metaFile, bak);
-                    meta = Json.Parse(File.ReadAllText(metaFile)) as Dictionary<string, object>;
-                }
-                if (meta == null) meta = new Dictionary<string, object>();
-                var entries = new List<object>();
-                var old = Json.Get(meta, "entries") as object[];
-                if (old != null) foreach (var en in old) if (!EntryId.Equals(Json.Get(en, "id") as string)) entries.Add(en);
-                var mine = new System.Collections.Specialized.OrderedDictionary();
-                mine["id"] = EntryId;
-                mine["name"] = EntryName;
-                entries.Add(mine);
-                meta["appliedId"] = EntryId;
-                meta["entries"] = entries;
-                WriteJson(metaFile, meta);
-                done.Add(dir);
-            }
-
-            Restarted = false;
-            if (relaunch != null)
-            {
-                try { Process.Start(relaunch[0], relaunch[1]); Restarted = true; } catch { }
-            }
-            return done;
+            var lib = Path.Combine(dir, "configLibrary");
+            Directory.CreateDirectory(lib);
+            WriteJson(Path.Combine(lib, EntryId + ".json"), cfg);
+            var metaFile = Path.Combine(lib, "_meta.json");
+            Dictionary<string, object> meta = null;
+            if (File.Exists(metaFile)) meta = Json.Parse(File.ReadAllText(metaFile)) as Dictionary<string, object>;
+            if (meta == null) meta = new Dictionary<string, object>();
+            var entries = new List<object>();
+            var old = Json.Get(meta, "entries") as object[];
+            if (old != null) foreach (var en in old) if (!EntryId.Equals(Json.Get(en, "id") as string)) entries.Add(en);
+            var mine = new System.Collections.Specialized.OrderedDictionary();
+            mine["id"] = EntryId;
+            mine["name"] = EntryName;
+            entries.Add(mine);
+            meta["appliedId"] = EntryId;
+            meta["entries"] = entries;
+            WriteJson(metaFile, meta);
         }
 
-        // "--remove-bridge": take our configuration out again. The applied slot goes back to what was applied before
-        // setup, if that configuration is still there; otherwise nothing is applied and the app opens the Claude.ai sign-in.
-        public static void Remove()
+        // Takes the Refuseless configuration of an older setup out of the user's own Claude app. The applied slot goes
+        // back to what was applied before, if that configuration is still there; otherwise nothing is applied and the app
+        // opens the Claude.ai sign-in again. restart: if the app is open with our configuration, close and reopen it so
+        // it is on the user's account right away. Returns the number of folders changed.
+        public static int Remove(bool restart)
         {
+            var running = restart && Applied() ? FindRunning() : new List<Process>();
+            var relaunch = running.Count > 0 ? RelaunchCommand(running) : null;
+            if (running.Count > 0) Close(running);
+            int changed = 0;
             foreach (var dir in DataDirs())
             {
                 var lib = Path.Combine(dir, "configLibrary");
                 var metaFile = Path.Combine(lib, "_meta.json");
                 try
                 {
+                    bool mine = false;
                     var f = Path.Combine(lib, EntryId + ".json");
-                    if (File.Exists(f)) File.Delete(f);
-                    if (!File.Exists(metaFile)) continue;
-                    var meta = Json.Parse(File.ReadAllText(metaFile)) as Dictionary<string, object>;
-                    if (meta == null) continue;
-                    var entries = new List<object>();
-                    var old = Json.Get(meta, "entries") as object[];
-                    if (old != null) foreach (var en in old) if (!EntryId.Equals(Json.Get(en, "id") as string)) entries.Add(en);
-                    meta["entries"] = entries;
-                    if (EntryId.Equals(Json.Get(meta, "appliedId") as string))
+                    if (File.Exists(f)) { File.Delete(f); mine = true; }
+                    if (File.Exists(metaFile))
                     {
-                        string before = null;
-                        try
+                        var meta = Json.Parse(File.ReadAllText(metaFile)) as Dictionary<string, object>;
+                        if (meta != null)
                         {
-                            var bak = Path.Combine(lib, "_meta.before-agentsii.json");
-                            if (File.Exists(bak)) before = Json.Get(Json.Parse(File.ReadAllText(bak)), "appliedId") as string;
+                            var entries = new List<object>();
+                            var old = Json.Get(meta, "entries") as object[];
+                            if (old != null) foreach (var en in old) if (!EntryId.Equals(Json.Get(en, "id") as string)) entries.Add(en);
+                            if (old != null && entries.Count != old.Length) mine = true;
+                            meta["entries"] = entries;
+                            if (EntryId.Equals(Json.Get(meta, "appliedId") as string))
+                            {
+                                mine = true;
+                                string before = null;
+                                try
+                                {
+                                    var bak = Path.Combine(lib, "_meta.before-agentsii.json");
+                                    if (File.Exists(bak)) before = Json.Get(Json.Parse(File.ReadAllText(bak)), "appliedId") as string;
+                                }
+                                catch { }
+                                if (before != null && before != EntryId && entries.Any(en => before.Equals(Json.Get(en, "id") as string))) meta["appliedId"] = before;
+                                else meta.Remove("appliedId");
+                            }
+                            if (mine) WriteJson(metaFile, meta);
                         }
-                        catch { }
-                        if (before != null && entries.Any(en => before.Equals(Json.Get(en, "id") as string))) meta["appliedId"] = before;
-                        else meta.Remove("appliedId");
                     }
-                    WriteJson(metaFile, meta);
+                    if (mine) changed++;
                 }
                 catch { }
             }
+            Restarted = false;
+            if (relaunch != null)
+            {
+                try { Process.Start(relaunch[0], relaunch[1]); Restarted = true; } catch { }
+            }
+            return changed;
         }
 
         static bool HasMeta(string dir) { return File.Exists(Path.Combine(dir, "configLibrary", "_meta.json")); }
         static bool HasEntry(string dir) { return File.Exists(Path.Combine(dir, "configLibrary", EntryId + ".json")); }
 
-        // Setup has put our configuration on this device (applied or not).
+        // An older setup has put our configuration into the user's own Claude app (applied or not).
         public static bool Installed() { return DataDirs().Any(d => HasEntry(d)); }
 
-        // Claude Desktop opens with our configuration.
+        // The user's own Claude app opens with our configuration (an older setup).
         public static bool Applied()
         {
             foreach (var dir in DataDirs())
@@ -959,68 +958,6 @@ namespace Agentsii
                 catch { }
             }
             return false;
-        }
-
-        // Switch Claude Desktop between the user's Claude.ai account and our Refuseless configuration, and restart it if
-        // it is open. Account: nothing is applied, so the app opens the Claude.ai sign-in (our entry is also set to
-        // deploymentMode 1p, which the app documents as "always Claude.ai sign-in"). Refuseless: our entry is applied
-        // again with deploymentMode 3p. Our entry and the bridge stay, so switching back needs no key. Returns the folders.
-        public static List<string> Switch(bool refuseless)
-        {
-            var dirs = DataDirs().Where(d => refuseless ? HasEntry(d) : (HasMeta(d) || HasEntry(d))).ToList();
-            Restarted = false;
-            if (dirs.Count == 0) return dirs;
-
-            var running = FindRunning();
-            var relaunch = running.Count > 0 ? RelaunchCommand(running) : null;
-            if (running.Count > 0) Close(running);
-
-            var done = new List<string>();
-            foreach (var dir in dirs)
-            {
-                var lib = Path.Combine(dir, "configLibrary");
-                try
-                {
-                    var entryFile = Path.Combine(lib, EntryId + ".json");
-                    if (File.Exists(entryFile))
-                    {
-                        // Change only these two keys: the app has encrypted the key in this file and it must stay as it is.
-                        var entry = Json.Parse(File.ReadAllText(entryFile)) as Dictionary<string, object>;
-                        if (entry != null)
-                        {
-                            entry["deploymentMode"] = refuseless ? "3p" : "1p";
-                            entry["disableDeploymentModeChooser"] = refuseless;
-                            WriteJson(entryFile, entry);
-                        }
-                    }
-                    var metaFile = Path.Combine(lib, "_meta.json");
-                    Dictionary<string, object> meta = null;
-                    if (File.Exists(metaFile)) meta = Json.Parse(File.ReadAllText(metaFile)) as Dictionary<string, object>;
-                    if (meta == null) meta = new Dictionary<string, object>();
-                    if (refuseless)
-                    {
-                        var entries = new List<object>();
-                        var old = Json.Get(meta, "entries") as object[];
-                        if (old != null) foreach (var en in old) if (!EntryId.Equals(Json.Get(en, "id") as string)) entries.Add(en);
-                        var mine = new System.Collections.Specialized.OrderedDictionary();
-                        mine["id"] = EntryId;
-                        mine["name"] = EntryName;
-                        entries.Add(mine);
-                        meta["entries"] = entries;
-                        meta["appliedId"] = EntryId;
-                    }
-                    else meta.Remove("appliedId");
-                    WriteJson(metaFile, meta);
-                    done.Add(dir);
-                }
-                catch { }
-            }
-
-            if (relaunch != null)
-            {
-                try { Process.Start(relaunch[0], relaunch[1]); Restarted = true; } catch { }
-            }
-            return done;
         }
 
         // ---------- the running app ----------
@@ -1043,6 +980,12 @@ namespace Agentsii
                     path.IndexOf(@"\AnthropicClaude\", StringComparison.OrdinalIgnoreCase) >= 0) res.Add(p);
             }
             return res;
+        }
+
+        // Where the user's running Claude app is installed (claude.exe paths).
+        public static List<string> RunningPaths()
+        {
+            return FindRunning().Select(p => ProcPath(p)).Where(p => p != null).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
 
         // How to open it again: the Store/MSIX app through its app ID, the per-user install through its launcher.
@@ -1075,13 +1018,16 @@ namespace Agentsii
             return null;
         }
 
-        static void Close(List<Process> procs)
+        static void Close(List<Process> procs) { CloseProcesses(procs, FindRunning); }
+
+        // Asks the app to close, then ends what is left (find lists it again): it keeps running in the tray after its
+        // window closes, and it reads its configuration only at start.
+        public static void CloseProcesses(List<Process> procs, Func<List<Process>> find)
         {
             foreach (var p in procs) { try { if (p.MainWindowHandle != IntPtr.Zero) p.CloseMainWindow(); } catch { } }
             var until = DateTime.UtcNow.AddSeconds(6);
             while (DateTime.UtcNow < until && procs.Any(p => { try { return !p.HasExited; } catch { return false; } })) Thread.Sleep(300);
-            // It keeps running in the tray after its window closes: end it so it reads the new configuration at start.
-            foreach (var p in FindRunning()) { try { p.Kill(); p.WaitForExit(5000); } catch { } }
+            foreach (var p in find()) { try { p.Kill(); p.WaitForExit(5000); } catch { } }
             Thread.Sleep(500);
         }
     }

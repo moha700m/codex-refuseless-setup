@@ -77,7 +77,8 @@ namespace Agentsii
         public string Fast = "";
         public string DesktopFile = "";
         public string Bridge = "";
-        public bool DesktopApplied;
+        public bool CopyReady;          // Claude (Refuseless), the separate Claude app, is set up and can be opened
+        public string CopyVersion = "";
         public List<string> Models = new List<string>();
     }
 
@@ -1453,32 +1454,39 @@ namespace Agentsii
 
         public class SwitchResult { public bool Desktop, DesktopRestarted, Code, BridgeOk = true; }
 
-        // "Use my Claude account" / "Switch back to Refuseless" for Claude Desktop and Claude Code together.
+        // "Use my Claude account" / "Switch back to Refuseless" for Claude Code (the claude command). The Claude apps need
+        // no switch: Claude (Refuseless) is always on Refuseless and the user's own Claude app always on their account.
+        // An older setup did put Refuseless into the user's own Claude app: "account" takes that out (Desktop).
         public static SwitchResult SwitchClaude(bool refuseless)
         {
             var r = new SwitchResult();
-            if (refuseless && DesktopApp.Installed()) r.BridgeOk = Bridge.EnsureRunning();
-            r.Desktop = DesktopApp.Switch(refuseless).Count > 0;
-            r.DesktopRestarted = DesktopApp.Restarted;
+            if (refuseless) { if (ClaudeCopy.Installed) r.BridgeOk = Bridge.EnsureRunning(); }
+            else if (DesktopApp.Installed())
+            {
+                r.Desktop = DesktopApp.Remove(true) > 0;
+                r.DesktopRestarted = DesktopApp.Restarted;
+            }
             r.Code = SwitchClaudeCode(refuseless);
-            Log("info", "Switched Claude to " + (refuseless ? "Refuseless" : "the Claude account") + ": Claude Desktop " +
-                (r.Desktop ? (r.DesktopRestarted ? "switched and restarted" : "switched") : "not set up") + ", Claude Code " +
-                (r.Code ? "switched" : "unchanged") + (r.BridgeOk ? "" : ", the bridge did not start") + ".");
+            Log("info", "Switched Claude Code to " + (refuseless ? "Refuseless" : "the Claude account") + ": " +
+                (r.Code ? "switched" : "unchanged") + (r.Desktop ? "; your own Claude app is back on your account" : "") +
+                (r.BridgeOk ? "" : "; the bridge did not start") + ".");
             return r;
         }
 
-        // true: Claude is on Refuseless now. false: it is on the account and can go back to Refuseless. null: not set up.
+        // true: Claude Code (or, from an older setup, the user's own Claude app) is on Refuseless now. false: it is on the
+        // account and can go back to Refuseless. null: nothing to switch.
         public static bool? ClaudeOnRefuseless()
         {
             if (ClaudeCodeOnRefuseless() || DesktopApp.Applied()) return true;
-            if (DesktopApp.Installed() || File.Exists(ClaudeSwitchFile)) return false;
+            if (File.Exists(ClaudeSwitchFile)) return false;
             return null;
         }
 
-        // Claude Desktop (third-party inference, gateway). Imported once by the user from the Developer menu.
+        // The Claude Desktop configuration (third-party inference, gateway): written into Claude (Refuseless), and also
+        // saved as a file the user can import into a Claude app by hand (Developer menu) if the copy cannot be made.
         // Claude Desktop only accepts model names that look like Anthropic models (claude-...) and rejects names
         // containing glm, deepseek, kimi, qwen and the like. So each Refuseless model is listed under a Claude-style
-        // route name, and Claude Desktop talks to the local agentsii bridge, which swaps the real model ID back in.
+        // route name, and the app talks to the local agentsii bridge, which swaps the real model ID back in.
         // labelOverride is what the model menu shows.
         public static string WriteDesktopFile(string key, List<string> models, string chosen, string fast, string baseUrl, Dictionary<string, string> routes)
         {
@@ -1513,20 +1521,22 @@ namespace Agentsii
             return desk;
         }
 
-        // Installs the local bridge for Claude Desktop and checks a real call through it. Returns the bridge URL.
-        static string SetupDesktopBridge(string key, List<string> models, string chosen, string fast, Features f, Dictionary<string, string> routes, out bool ok)
+        // Installs the local bridge for Claude (Refuseless) and checks a real call through it. Returns the bridge URL.
+        // running: the bridge answers. ok: a real call through it worked too.
+        static string SetupDesktopBridge(string key, List<string> models, string chosen, string fast, Features f, Dictionary<string, string> routes, out bool running, out bool ok)
         {
-            ok = false;
+            running = false; ok = false;
             var bc = new BridgeConfig { Upstream = ApiRoot, Default = chosen, Fast = fast, DropThinking = !f.Thinking, DropEffort = !f.Effort };
             foreach (var m in models) { bc.Routes[routes[m]] = m; bc.Labels[routes[m]] = m; }
             string err;
             var url = Bridge.Install(bc, out err);
-            if (err != null) { Log("warn", "Claude Desktop bridge: " + err); if (!IsWin) return url; }
-            if (!Bridge.WaitHealthy(bc.Port, 20)) { Log("warn", "The Claude Desktop bridge did not start (" + url + "). Claude Code is not affected."); return url; }
-            Log("ok", "Claude Desktop bridge is running on " + url + " (starts automatically when you sign in to Windows)");
+            if (err != null) { Log("warn", "Bridge for " + ClaudeCopy.AppName + ": " + err); if (!IsWin) return url; }
+            if (!Bridge.WaitHealthy(bc.Port, 20)) { Log("warn", "The bridge for " + ClaudeCopy.AppName + " did not start (" + url + "). Claude Code is not affected."); return url; }
+            running = true;
+            Log("ok", "The bridge for " + ClaudeCopy.AppName + " is running on " + url + " (starts automatically when you sign in to Windows)");
             var r = InvokeApi("POST", url + "/v1/messages", key, Json.Serialize(MessagesBody(routes[chosen], 512)), 120, AnthropicHeaders, true);
-            if (Ok2xx(r)) { ok = true; Log("ok", "Claude Desktop test: " + routes[chosen] + " -> " + chosen + " replied through the bridge"); }
-            else Log("warn", "Claude Desktop test through the bridge failed: " + Explain(r).Msg);
+            if (Ok2xx(r)) { ok = true; Log("ok", "Bridge test: " + routes[chosen] + " -> " + chosen + " replied through the bridge"); }
+            else Log("warn", "Bridge test failed: " + Explain(r).Msg);
             return url;
         }
 
@@ -1543,8 +1553,11 @@ namespace Agentsii
             return new CheckResult { Ok = false, Msg = "Claude Code could not reply (exit code " + code + "). See the log above." };
         }
 
-        static SetupResult SetupClaude(string key, List<string> ordered, string chosen, Dictionary<string, double> ctxBySlug, SetupResult result)
+        // copy: the files of Claude (Refuseless), from the first step. toolOk: Node.js and Claude Code are installed.
+        static SetupResult SetupClaude(string key, List<string> ordered, string chosen, Dictionary<string, double> ctxBySlug,
+            ClaudeCopy.PrepareResult copy, bool toolOk, SetupResult result)
         {
+            // Claude Code's settings are written even if Claude Code could not be installed: they are ready once it is.
             var w = WriteClaudeConfig(key, ordered, chosen, ctxBySlug, null);
             if (w.Backup != null) Log("info", "Saved a copy of your previous settings: " + w.Backup);
             foreach (var r in w.Removed) Log("info", "Removed " + r + " from settings.json (it would bypass Refuseless).");
@@ -1572,36 +1585,71 @@ namespace Agentsii
             }
             else Log("warn", "Test call failed: " + t.Msg);
 
-            // Claude Desktop: local bridge + import file
+            // The local bridge that Claude (Refuseless) talks to, and a backup import file.
             var routes = Bridge.MakeRoutes(ordered);
-            bool bridgeOk;
-            var bridgeUrl = SetupDesktopBridge(key, ordered, chosen, w.Fast, f, routes, out bridgeOk);
+            bool bridgeRunning, bridgeOk;
+            var bridgeUrl = SetupDesktopBridge(key, ordered, chosen, w.Fast, f, routes, out bridgeRunning, out bridgeOk);
             result.DesktopFile = WriteDesktopFile(key, ordered, chosen, w.Fast, bridgeUrl, routes);
             if (bridgeOk) result.Bridge = bridgeUrl;
-            Log("info", "Wrote a backup import file for Claude Desktop: " + result.DesktopFile);
-            // Apply it in Claude Desktop directly: no Developer mode, no import, no Apply Changes for the user.
-            try
+            Log("info", "Wrote a backup import file for a Claude app: " + result.DesktopFile);
+
+            // Claude (Refuseless): its own configuration (no Developer mode, no import for the user) and its shortcuts.
+            string copyProblem = copy != null && copy.Ok ? null : (copy == null || copy.Error == null ? ClaudeCopy.AppName + " could not be made." : copy.Error);
+            if (copyProblem == null)
             {
-                var applied = DesktopApp.Apply(DesktopConfig(key, ordered, chosen, w.Fast, bridgeUrl, routes));
-                result.DesktopApplied = applied.Count > 0;
-                foreach (var d in applied) Log("ok", "Claude Desktop is set to Refuseless: " + d);
-                if (DesktopApp.Restarted) Log("ok", "Restarted Claude Desktop so it loads your models.");
+                result.CopyVersion = copy.Version ?? "";
+                try
+                {
+                    bool reopen = ClaudeCopy.WasRunning || ClaudeCopy.IsRunning();
+                    ClaudeCopy.Close(); // it reads its configuration only at start
+                    ClaudeCopy.WriteConfig(DesktopConfig(key, ordered, chosen, w.Fast, bridgeUrl, routes));
+                    Log("ok", ClaudeCopy.AppName + " is set to Refuseless: " + ClaudeCopy.ThirdPartyDir);
+                    var links = ClaudeCopy.MakeShortcuts();
+                    foreach (var l in links) Log("ok", "Shortcut: " + l);
+                    ClaudeCopy.GuardRunKey();
+                    if (!bridgeRunning) copyProblem = "The bridge for " + ClaudeCopy.AppName + " did not start. Run this setup again.";
+                    else if (links.Count == 0) copyProblem = "The shortcuts for " + ClaudeCopy.AppName + " could not be created.";
+                    else result.CopyReady = true;
+                    if (reopen && ClaudeCopy.Start()) Log("ok", "Opened " + ClaudeCopy.AppName + " again with your models.");
+                }
+                catch (Exception e)
+                {
+                    copyProblem = "Could not finish " + ClaudeCopy.AppName + ": " + e.Message;
+                    Log("warn", copyProblem);
+                }
             }
-            catch (Exception e) { Log("warn", "Could not set up Claude Desktop automatically (" + e.Message + "). Import the file instead."); }
+            // An older version of this setup put Refuseless into the user's own Claude app. Claude (Refuseless) does that
+            // job now: give the user's own app back to their account.
+            if (result.CopyReady && DesktopApp.Installed())
+            {
+                try
+                {
+                    if (DesktopApp.Remove(true) > 0)
+                        Log("ok", "Your own Claude app is back on your Claude account" + (DesktopApp.Restarted ? " (restarted)" : "") +
+                            ". Refuseless is now in " + ClaudeCopy.AppName + ".");
+                }
+                catch (Exception e) { Log("warn", "Could not take the older Refuseless setup out of your own Claude app: " + e.Message); }
+            }
 
-            Log("info", "Testing Claude Code itself...");
-            var c = ClaudeSelfTest(chosen);
-            if (c.Ok) Log("ok", c.Msg); else Log("warn", c.Msg);
+            CheckResult c = null;
+            if (toolOk)
+            {
+                Log("info", "Testing Claude Code itself...");
+                c = ClaudeSelfTest(chosen);
+                if (c.Ok) Log("ok", c.Msg); else Log("warn", c.Msg);
+            }
 
-            result.Ok = true;
+            result.Ok = toolOk || result.CopyReady;
             result.Default = chosen;
             result.Models = ordered;
-            if (t.Ok && c.Ok) { result.Tested = true; Progress("test", "done", ""); }
-            else
-            {
-                Progress("test", "warn", "");
-                result.Message = !t.Ok ? t.Msg : c.Msg;
-            }
+            result.Tested = t.Ok && c != null && c.Ok;
+            Progress("test", result.Tested ? "done" : "warn", "");
+            var problems = new List<string>();
+            if (!t.Ok) problems.Add(t.Msg);
+            if (!toolOk) problems.Add(result.Message); // Node.js or Claude Code could not be installed (from Setup)
+            else if (!c.Ok) problems.Add(c.Msg);
+            if (copyProblem != null) problems.Add(copyProblem);
+            result.Message = string.Join(" ", problems.Where(p => !string.IsNullOrEmpty(p)));
             return result;
         }
 
@@ -1613,13 +1661,43 @@ namespace Agentsii
             AddSecret(key);
             var result = new SetupResult();
 
-            Progress("node", "running", "");
-            if (!EnsureNode()) { Progress("node", "error", ""); result.Message = "Node.js could not be installed."; return result; }
-            Progress("node", "done", NodeVer());
+            // Claude, first: a separate copy of the Claude app, "Claude (Refuseless)". The user's own Claude app, signed in to
+            // their account, is never changed.
+            ClaudeCopy.PrepareResult copy = null;
+            if (Brand.Claude)
+            {
+                Progress("desktop", "running", "");
+                copy = ClaudeCopy.Prepare();
+                Progress("desktop", copy.Ok ? "done" : "warn", copy.Label);
+            }
 
-            Progress(Brand.CliId, "running", "");
-            if (!EnsureCli()) { Progress(Brand.CliId, "error", ""); result.Message = Brand.Tool + " could not be installed."; return result; }
-            Progress(Brand.CliId, "done", TestToolWorks() ?? "");
+            // Node.js and the CLI. In the Claude build their failure does not stop the setup: Claude (Refuseless) needs neither.
+            bool toolOk = false;
+            Progress("node", "running", "");
+            if (!EnsureNode())
+            {
+                Progress("node", "error", "");
+                result.Message = "Node.js could not be installed.";
+                if (!Brand.Claude) return result;
+                Progress(Brand.CliId, "error", "");
+                Log("warn", "Without Node.js, Claude Code is skipped. " + ClaudeCopy.AppName + " does not need it.");
+            }
+            else
+            {
+                Progress("node", "done", NodeVer());
+                Progress(Brand.CliId, "running", "");
+                if (!EnsureCli())
+                {
+                    Progress(Brand.CliId, "error", "");
+                    result.Message = Brand.Tool + " could not be installed.";
+                    if (!Brand.Claude) return result;
+                }
+                else
+                {
+                    toolOk = true;
+                    Progress(Brand.CliId, "done", TestToolWorks() ?? "");
+                }
+            }
 
             Progress("config", "running", "");
             if (models == null || models.Count == 0)
@@ -1631,7 +1709,7 @@ namespace Agentsii
             if (string.IsNullOrEmpty(chosen) || !models.Contains(chosen)) chosen = models[0];
             var ordered = new List<string> { chosen };
             ordered.AddRange(models.Where(m => m != chosen));
-            if (Brand.Claude) return SetupClaude(key, ordered, chosen, ctxBySlug, result);
+            if (Brand.Claude) return SetupClaude(key, ordered, chosen, ctxBySlug, copy, toolOk, result);
             var w = WriteCodexConfig(key, ordered, chosen, ctxBySlug);
             Log("ok", "Wrote settings to: " + w.Config);
             Log("ok", "Saved the API key securely to: " + w.Key);
