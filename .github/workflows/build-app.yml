@@ -361,6 +361,62 @@ jobs:
           $w = $mine | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
           if ($w) { [void][Win2]::ShowWindow($w.MainWindowHandle, 9); [void][Win2]::SetForegroundWindow($w.MainWindowHandle); Start-Sleep 3; "window: $($w.MainWindowTitle)" }
           Shot 'claude-refuseless'
+
+          # ---- first run: "Continue" on the gateway welcome page, then one message from the app through the bridge ----
+          # Reported, not enforced yet: it drives the app's screen through UI Automation.
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+          Add-Type @'
+          using System; using System.Runtime.InteropServices;
+          public static class Mouse {
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
+            public static void Click(int x, int y) { SetCursorPos(x, y); mouse_event(2, 0, 0, 0, UIntPtr.Zero); mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
+          }
+          '@
+          $AE = [System.Windows.Automation.AutomationElement]
+          function Find-El($root, $prop, $value, $sec) {
+            $cond = New-Object System.Windows.Automation.PropertyCondition($prop, $value)
+            $until = (Get-Date).AddSeconds($sec)
+            do {
+              try { $f = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond); if ($f) { return $f } } catch { }
+              Start-Sleep -Milliseconds 700
+            } while ((Get-Date) -lt $until)
+            return $null
+          }
+          function Click-El($el) {
+            try { $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); return 'invoked' } catch { }
+            $r = $el.Current.BoundingRectangle
+            [Mouse]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
+            return 'clicked'
+          }
+          $bridgeBefore = @(Get-Content "$bd\bridge.log").Count
+          if ($w) {
+            try {
+              $win = $AE::FromHandle($w.MainWindowHandle)
+              $cont = Find-El $win ($AE::NameProperty) 'Continue' 30
+              if ($cont) { "Continue: $(Click-El $cont)"; Start-Sleep 15 } else { 'no Continue button found' }
+              [void][Win2]::SetForegroundWindow($w.MainWindowHandle)
+              Shot 'claude-refuseless-2'
+              $box = Find-El $win ($AE::ControlTypeProperty) ([System.Windows.Automation.ControlType]::Edit) 30
+              if ($box) {
+                "message box: $($box.Current.Name)"
+                [void][Win2]::SetForegroundWindow($w.MainWindowHandle)
+                try { $box.SetFocus() } catch { [void](Click-El $box) }
+                Start-Sleep 1
+                [System.Windows.Forms.SendKeys]::SendWait('Reply with exactly: OK')
+                Start-Sleep 1
+                [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+                'sent a message'
+                Start-Sleep 25
+              } else { 'no message box found' }
+              Shot 'claude-refuseless-chat'
+            } catch { "UI automation: $_" }
+          }
+          $fromApp = @(Get-Content "$bd\bridge.log" | Select-Object -Skip $bridgeBefore)
+          "---- bridge.log while Claude (Refuseless) was open"; $fromApp
+          if (@($fromApp | Where-Object { $_ -match 'POST /v1/messages claude-sonnet-agentsii-\d+ -> \S+ : 200' }).Count -gt 0) { 'A message from Claude (Refuseless) went through the bridge: OK' }
+          else { 'WARNING: no message from Claude (Refuseless) reached the bridge' }
+
           "---- Claude (Refuseless) data"
           Get-ChildItem "$bd\claude-data" -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
           $logs = @(Get-ChildItem "$bd\claude-data" -Recurse -Filter main.log -ErrorAction SilentlyContinue)
@@ -376,7 +432,7 @@ jobs:
           if (Test-Path "$env:LOCALAPPDATA\Claude-3p\configLibrary\$eid.json") { throw "Refuseless configuration in the user's own Claude folder" }
           if ((Get-Content "$bd\claude-data\Local\Claude-3p\configLibrary\$eid.json" -Raw -ErrorAction SilentlyContinue) -match 'sk-test-123') { 'note: the key is not encrypted yet' } else { 'the app encrypted the key in its configuration' }
           "Claude (Refuseless) next to the user's own Claude: OK"
-          @($mine + $theirs) | Stop-Process -Force -ErrorAction SilentlyContinue
+          Get-Process claude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$bd\*" -or $_.Path -like "$orig\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep 3
 
       - name: Claude Code switch, sign-in entry guard and removal
