@@ -3,11 +3,11 @@ using System.Runtime.InteropServices;
 
 #if CLAUDE
 [assembly: AssemblyTitle("agentsii Claude Setup")]
-[assembly: AssemblyDescription("Adds Refuseless models to Claude Code (and makes a Claude Desktop import file). Paste your API key, choose a model, and it sets everything up.")]
+[assembly: AssemblyDescription("Adds Claude (agentsii), a second Claude app on agentsii models, and sets up Claude Code. Paste your API key, choose a model, and it sets everything up.")]
 [assembly: AssemblyProduct("agentsii Claude Setup")]
 #else
 [assembly: AssemblyTitle("agentsii Codex Setup")]
-[assembly: AssemblyDescription("Connects the Codex app to Refuseless. Paste your API key, choose a model, and it sets everything up.")]
+[assembly: AssemblyDescription("Connects the Codex app to agentsii. Paste your API key, choose a model, and it sets everything up.")]
 [assembly: AssemblyProduct("agentsii Codex Setup")]
 #endif
 [assembly: AssemblyCompany("agentsii")]

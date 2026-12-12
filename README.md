@@ -18,13 +18,13 @@ Connects **OpenAI Codex** (the desktop app and the CLI) to **Refuseless**. You o
 ## Claude version: agentsii-Claude-Setup.exe
 
 Puts your **Refuseless** models into **Claude Code** (Anthropic's coding agent) and into a second Claude desktop app,
-**Claude (Refuseless)**. Your own Claude app stays as it is, signed in to your Claude account. Same app, same steps:
+**Claude (agentsii)**. Your own Claude app stays as it is, signed in to your Claude account. Same app, same steps:
 paste your Refuseless key, choose a model, click **Set up Claude**.
 
 **Download:** [agentsii-Claude-Setup.exe](https://github.com/moha700m/codex-refuseless-setup/releases/latest/download/agentsii-Claude-Setup.exe)
 
 What it does:
-1. **Makes a second Claude app, Claude (Refuseless).** This is the first step, and your own Claude app is not changed.
+1. **Makes a second Claude app, Claude (agentsii).** This is the first step, and your own Claude app is not changed.
    - If Claude Desktop is installed and new enough, setup copies it to `%LOCALAPPDATA%\agentsii\claude-app`.
      If it is not installed or is too old, setup downloads Anthropic's official Windows package from `claude.ai`
      (about 330 MB) and unpacks the app from it. Nothing is installed for the whole computer and no admin rights are needed.
@@ -34,7 +34,8 @@ What it does:
    - It opens straight on your Refuseless models (third-party inference, gateway mode), with no Claude.ai sign-in.
      It doesn't take over `claude://` links and doesn't update itself. To update it, run setup again: setup refreshes the
      copy when your installed Claude or the online version is newer.
-   - **Claude (Refuseless)** is added to the Start menu and the desktop, next to your own **Claude**.
+   - **Claude (agentsii)** is added to the Start menu and the desktop, next to your own **Claude**. Shortcuts that an
+     older version of this setup named "Claude (Refuseless)" are replaced.
    - If an older version of this setup put Refuseless into your own Claude app, setup takes it out and gives your app back
      the configuration it had before (or the Claude.ai sign-in).
 2. Installs Node.js 22+ and Claude Code (`npm install -g @anthropic-ai/claude-code`) if they are missing or too old
@@ -54,38 +55,41 @@ What it does:
 4. Tests the key on `POST /v1/messages`. If Refuseless rejects Claude Code's reasoning or effort fields for your model,
    setup turns them off (`CLAUDE_CODE_DISABLE_THINKING`, `CLAUDE_CODE_EFFORT_LEVEL=auto`). It then runs
    `claude -p "Reply with exactly: OK"` as a real end-to-end test.
-5. Connects **Claude (Refuseless)** to your models (third-party inference, gateway mode).
+5. Connects **Claude (agentsii)** to your models (third-party inference, gateway mode).
    Claude Desktop only accepts model names that look like Anthropic models (`claude-...`) and rejects names such as
    glm, deepseek, kimi or qwen. So setup installs a small local bridge and lists each Refuseless model under a
    Claude-style alias:
    - `%LOCALAPPDATA%\agentsii\agentsii-bridge.exe` (a copy of this app, run with `--bridge`) listens on
      `127.0.0.1:47821` only. It starts when you sign in to Windows (`HKCU\...\Run`, entry "agentsii Claude bridge";
-     no admin rights). The Claude (Refuseless) shortcuts also start it if it isn't running.
+     no admin rights). The Claude (agentsii) shortcuts also start it if it isn't running.
    - Each model gets a fixed alias such as `claude-sonnet-agentsii-6435`. The model menu shows the real name
      (`labelOverride`). For each request, the bridge puts the real Refuseless model ID back and forwards it to
      `api.refuseless.com`. It also changes an effort level the model doesn't support to the nearest one it does.
-   - The bridge stores no key. Claude (Refuseless) sends your key with each request and the bridge passes it on.
+   - The bridge stores no key. Claude (agentsii) sends your key with each request and the bridge passes it on.
      It logs request lines (no content) to `%LOCALAPPDATA%\agentsii\bridge.log`.
+     When the server answers with an error, the bridge replaces the provider's name and web addresses in it with
+     "agentsii", so the app only ever shows the agentsii name.
    - **Nothing to do in the app.** Setup saves the configuration in the copy's own configuration library
      (`%LOCALAPPDATA%\agentsii\claude-data\Local\Claude-3p\configLibrary\`) and marks it as applied, the same as
-     **Apply Changes** in the app. The entry is called "Refuseless (agentsii)". The key is written unencrypted, and the
+     **Apply Changes** in the app. The entry is called "agentsii". The key is written unencrypted, and the
      app encrypts it at its next launch (Anthropic's documented behavior for tools that write the key).
      Developer mode is not needed.
 
 **Claude Code: back to your Claude account (and back again):** open `agentsii-Claude-Setup.exe` and click
 **Claude Code: use my Claude account instead** under Continue. Claude Code gets back the settings it had before setup;
 if it asks, sign in with `/login`. Your Refuseless setup is kept. The same link then reads
-**Claude Code: switch back to Refuseless**, which needs no key. From a terminal, use `--use-claude-account` or
-`--use-refuseless`. The two Claude apps don't need this: Claude (Refuseless) is always on Refuseless, and your own
+**Claude Code: switch back to agentsii**, which needs no key. From a terminal, use `--use-claude-account` or
+`--use-agentsii`. The two Claude apps don't need this: Claude (agentsii) is always on agentsii, and your own
 Claude app stays on your account.
 
-**Remove Claude (Refuseless) and the bridge:** run `agentsii-Claude-Setup.exe --remove-bridge`. It closes and deletes
-Claude (Refuseless), its data and shortcuts, and the bridge (the whole `%LOCALAPPDATA%\agentsii` folder). Your own Claude
+**Remove Claude (agentsii) and the bridge:** run `agentsii-Claude-Setup.exe --remove-bridge`. It closes and deletes
+Claude (agentsii), its data and shortcuts, and the bridge (the whole `%LOCALAPPDATA%\agentsii` folder). Your own Claude
 app is not changed. Claude Code's settings are not changed either; use the switch above for those.
 The shortcuts run `%LOCALAPPDATA%\agentsii\agentsii-bridge.exe --open-claude`, which starts the bridge if needed and
-opens Claude (Refuseless) with its own data folder.
+opens Claude (agentsii) with its own data folder.
 
-As a fallback, setup also writes `~/.claude/claude-desktop-refuseless.json`. You can import it by hand into a Claude app:
+As a fallback, setup also writes `~/.claude/claude-desktop-agentsii.json` (older versions named it
+`claude-desktop-refuseless.json`; setup deletes that one). You can import it by hand into a Claude app:
 1. **Help > Troubleshooting > Enable Developer Mode**
 2. **Developer > Configure Third-Party Inference**
 3. Open the configuration picker (top right) and choose **Import configuration...**
@@ -103,7 +107,7 @@ Good to know:
   and Refuseless models do have a 1M window.
 - Auto mode is turned off in the desktop file, because its safety check would run on a Refuseless model instead of Claude.
 - Claude Code (the terminal) talks to Refuseless directly and doesn't need the bridge.
-- Your key is stored in `~/.claude/settings.json`, in the configuration of Claude (Refuseless) (the app encrypts it at its
+- Your key is stored in `~/.claude/settings.json`, in the configuration of Claude (agentsii) (the app encrypts it at its
   next launch) and in the desktop import file. It is never written to the log.
 
 ## Is it safe? How to verify your download

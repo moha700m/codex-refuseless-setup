@@ -1,6 +1,6 @@
 // agentsii Claude bridge -- a small local relay for the Claude desktop app.
 // Claude Desktop (third-party inference, gateway mode) only accepts model names that look like Anthropic models
-// ("claude-..."), and it rejects names such as glm, deepseek, kimi or qwen. So the configuration of Claude (Refuseless)
+// ("claude-..."), and it rejects names such as glm, deepseek, kimi or qwen. So the configuration of Claude (agentsii)
 // lists each Refuseless model under a Claude-style route name (claude-sonnet-agentsii-NNNN), points the app at this relay
 // on 127.0.0.1, and the relay puts the real Refuseless model ID back into each request before forwarding it.
 // The relay stores no key: Claude Desktop sends the user's key with every request and the relay passes it on.
@@ -259,7 +259,7 @@ namespace Agentsii
             return WaitHealthy(c.Port, 15);
         }
 
-        // "--remove-bridge": remove Claude (Refuseless) (the app copy, its data and its shortcuts) and the bridge (stop it,
+        // "--remove-bridge": remove Claude (agentsii) (the app copy, its data and its shortcuts) and the bridge (stop it,
         // remove it from sign-in, delete %LOCALAPPDATA%\agentsii), and take an older setup out of the user's own Claude app.
         public static int Remove()
         {
@@ -530,7 +530,7 @@ namespace Agentsii
                 catch (Exception e)
                 {
                     BLog((r != null ? r.Method + " " + r.Path + ": " : "") + "error: " + e.Message);
-                    try { if (s != null) SendJson(s, r, 502, "Bad Gateway", ErrorJson("api_error", "agentsii bridge: " + e.Message)); } catch { }
+                    try { if (s != null) SendJson(s, r, 502, "Bad Gateway", ErrorJson("api_error", "agentsii bridge: " + Engine.Unbrand(e.Message))); } catch { }
                 }
             }
         }
@@ -581,8 +581,8 @@ namespace Agentsii
                 resp = we.Response as HttpWebResponse;
                 if (resp == null)
                 {
-                    BLog(r.Method + " " + r.Path + (from != null ? " " + from + " -> " + to : "") + ": could not reach Refuseless: " + we.Message);
-                    SendJson(s, r, 502, "Bad Gateway", ErrorJson("api_error", "agentsii bridge could not reach Refuseless: " + we.Message));
+                    BLog(r.Method + " " + r.Path + (from != null ? " " + from + " -> " + to : "") + ": could not reach the server: " + we.Message);
+                    SendJson(s, r, 502, "Bad Gateway", ErrorJson("api_error", "agentsii bridge could not reach the server: " + Engine.Unbrand(we.Message)));
                     return;
                 }
             }
@@ -602,6 +602,18 @@ namespace Agentsii
                     if (SkipRespHeaders.Contains(k)) continue;
                     hs.Add(new KeyValuePair<string, string>(k, resp.Headers[k]));
                 }
+                // An error reply is short: read it whole and show it under the agentsii name only, like the app does.
+                if (status >= 400 && r.Method != "HEAD" && string.IsNullOrEmpty(resp.Headers["Content-Encoding"]))
+                {
+                    byte[] eb;
+                    using (var us = resp.GetResponseStream()) eb = ReadUpTo(us, 1 << 20);
+                    eb = Encoding.UTF8.GetBytes(Engine.Unbrand(Encoding.UTF8.GetString(eb)));
+                    hs.RemoveAll(kv => string.Equals(kv.Key, "Content-Length", StringComparison.OrdinalIgnoreCase));
+                    hs.Add(new KeyValuePair<string, string>("Content-Length", eb.Length.ToString(CultureInfo.InvariantCulture)));
+                    WriteHead(s, status, resp.StatusDescription, hs, r);
+                    s.Write(eb, 0, eb.Length);
+                    return;
+                }
                 WriteHead(s, status, resp.StatusDescription, hs, r);
                 if (r.Method == "HEAD") return;
                 using (var us = resp.GetResponseStream())
@@ -611,6 +623,15 @@ namespace Agentsii
                     while ((n = us.Read(buf, 0, buf.Length)) > 0) { s.Write(buf, 0, n); s.Flush(); }
                 }
             }
+        }
+
+        static byte[] ReadUpTo(Stream st, int max)
+        {
+            var ms = new MemoryStream();
+            var buf = new byte[16384];
+            int n;
+            while (ms.Length < max && (n = st.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+            return ms.ToArray();
         }
 
         // ---------- request body: swap the model, drop fields Refuseless rejected ----------
@@ -804,12 +825,12 @@ namespace Agentsii
     // Claude Desktop's saved configurations: Claude-3p\configLibrary (<id>.json), with the applied one named in _meta.json,
     // the way the app's own "Apply Changes" stores them. Anthropic's docs: a key written unencrypted by a tool works, and
     // the app encrypts it at its next launch.
-    // Setup writes the Refuseless configuration only into Claude (Refuseless), the separate copy (ClaudeCopy). Older
+    // Setup writes the Refuseless configuration only into Claude (agentsii), the separate copy (ClaudeCopy). Older
     // versions wrote it into the user's own Claude app; DataDirs and Remove find and take that out again.
     public static class DesktopApp
     {
         public const string EntryId = "7a3c9e52-1f4b-4d8a-b6e0-2c5d8f1a9e37";
-        public const string EntryName = "Refuseless (agentsii)";
+        public const string EntryName = "agentsii";
         public static bool Restarted;
 
         static string EnvDir(string name, string fallback)

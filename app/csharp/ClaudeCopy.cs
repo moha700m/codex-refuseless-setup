@@ -1,10 +1,10 @@
-// agentsii -- "Claude (Refuseless)": a second, separate copy of the Claude desktop app that runs on Refuseless.
+// agentsii -- "Claude (agentsii)": a second, separate copy of the Claude desktop app that runs on the agentsii models.
 // The user's own Claude app is left as it is, signed in to their account. The copy lives in
 // %LOCALAPPDATA%\agentsii\claude-app and keeps all its data in %LOCALAPPDATA%\agentsii\claude-data.
 //
 // How the two stay apart (from Claude Desktop's own code): on Windows the app keeps its third-party configuration and
 // data in "<LOCALAPPDATA>\Claude-3p", where <LOCALAPPDATA> is the environment variable. The launcher
-// ("agentsii-bridge.exe --open-claude", behind the Claude (Refuseless) shortcuts) starts the copy with LOCALAPPDATA set to
+// ("agentsii-bridge.exe --open-claude", behind the Claude (agentsii) shortcuts) starts the copy with LOCALAPPDATA set to
 // the copy's own data folder and with its own --user-data-dir. So the copy only sees its own configuration and the
 // user's Claude app never sees it. The copy's configuration also turns off claude:// link registration (the user's app
 // keeps its sign-in links) and auto-updates (running setup again updates the copy).
@@ -30,8 +30,8 @@ namespace Agentsii
 {
     public static class ClaudeCopy
     {
-        public const string AppName = "Claude (Refuseless)";
-        public const string AppUserModelId = "agentsii.ClaudeRefuseless";
+        public const string AppName = "Claude (agentsii)";
+        public const string AppUserModelId = "agentsii.Claude";
         public const string DownloadUrl = "https://claude.ai/api/desktop/win32/x64/msix/latest/redirect";
         // Used only when the address above does not answer (the version it served when this was written).
         const string FallbackUrl = "https://downloads.claude.ai/releases/win32/x64/19.9903.1/Claude-f254c3e77c997354f53c20415f7be138de1bcb8e.msix";
@@ -51,10 +51,25 @@ namespace Agentsii
         public static string DesktopShortcut { get { return Shortcut(Environment.SpecialFolder.DesktopDirectory); } }
 
         // The shell's folder even when it does not exist yet (GetFolderPath returns "" then); null if there is none.
-        static string Shortcut(Environment.SpecialFolder folder)
+        static string Shortcut(Environment.SpecialFolder folder) { return Shortcut(folder, AppName); }
+
+        static string Shortcut(Environment.SpecialFolder folder, string name)
         {
             var dir = Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify);
-            return string.IsNullOrEmpty(dir) ? null : Path.Combine(dir, AppName + ".lnk");
+            return string.IsNullOrEmpty(dir) ? null : Path.Combine(dir, name + ".lnk");
+        }
+
+        // The app's name in older versions of this setup: those shortcuts are deleted when the current ones are made.
+        static readonly string[] OlderAppNames = { "Claude (Refuseless)" };
+
+        static void DeleteOlderShortcuts()
+        {
+            foreach (var name in OlderAppNames)
+                foreach (var folder in new[] { Environment.SpecialFolder.Programs, Environment.SpecialFolder.DesktopDirectory })
+                {
+                    var lnk = Shortcut(folder, name);
+                    try { if (lnk != null && File.Exists(lnk)) File.Delete(lnk); } catch { }
+                }
         }
 
         public static bool Installed { get { return File.Exists(ExePath); } }
@@ -548,7 +563,7 @@ namespace Agentsii
 
         // ---------- configuration ----------
 
-        // The copy's own configuration: Refuseless through the bridge, opened straight into it, and nothing that would
+        // The copy's own configuration: the agentsii models through the bridge, opened straight into it, and nothing that would
         // reach the user's own Claude app (claude:// links, updates).
         public static void WriteConfig(OrderedDictionary config)
         {
@@ -622,7 +637,7 @@ namespace Agentsii
 
         public static string LaunchArgs() { return "--user-data-dir=\"" + UserDataDir + "\""; }
 
-        // "--open-claude": what the Claude (Refuseless) shortcuts run.
+        // "--open-claude": what the Claude (agentsii) shortcuts run.
         public static int Open()
         {
             if (!Installed)
@@ -714,13 +729,14 @@ namespace Agentsii
             var made = new List<string>();
             if (!Engine.IsWin) return made;
             if (!File.Exists(Bridge.ExePath)) { Engine.Log("warn", "No shortcuts: " + Bridge.ExePath + " is missing."); return made; }
+            DeleteOlderShortcuts();
             foreach (var lnk in new[] { StartMenuShortcut, DesktopShortcut })
             {
                 if (lnk == null) continue;
                 try
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(lnk));
-                    ShellLink.Save(lnk, Bridge.ExePath, "--open-claude", Bridge.Dir, ExePath, "Claude on your Refuseless models", AppUserModelId);
+                    ShellLink.Save(lnk, Bridge.ExePath, "--open-claude", Bridge.Dir, ExePath, "Claude on your agentsii models", AppUserModelId);
                     made.Add(lnk);
                 }
                 catch (Exception e) { Engine.Log("warn", "Could not create the shortcut " + lnk + ": " + e.Message); }
@@ -735,6 +751,7 @@ namespace Agentsii
             try { Close(); } catch { }
             try { GuardRunKey(); } catch { }
             foreach (var lnk in new[] { StartMenuShortcut, DesktopShortcut }) { try { if (File.Exists(lnk)) File.Delete(lnk); } catch { } }
+            if (Engine.IsWin) DeleteOlderShortcuts();
         }
     }
 

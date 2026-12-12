@@ -99,7 +99,8 @@ class H(BaseHTTPRequestHandler):
         self.send(code, {"type": "error", "error": {"type": etype, "message": msg}})
     def messages(self, raw):
         if not self.key_ok():
-            return self.aerr(401, "authentication_error", "invalid x-api-key")
+            # like a provider that names itself in its errors: the agentsii app and bridge must not show this name
+            return self.aerr(401, "authentication_error", "invalid x-api-key. Get a key at https://refuseless.com/keys (Refuseless)")
         try: body = json.loads(raw)
         except Exception: return self.aerr(400, "invalid_request_error", "bad json")
         model = body.get("model")
