@@ -154,8 +154,8 @@
       <!-- PAGE: key -->
       <Grid x:Name="PageKey">
         <StackPanel VerticalAlignment="Top">
-          <TextBlock Text="Codex Setup" FontSize="34" FontWeight="Bold" Foreground="#1D1D1F" HorizontalAlignment="Center" Margin="0,26,0,0"/>
-          <TextBlock Text="Connect the Codex app to Refuseless. Paste your API key and we do the rest." FontSize="15.5" Foreground="#6E6E73" TextAlignment="Center" TextWrapping="Wrap" Margin="24,8,24,0" LineHeight="22"/>
+          <TextBlock x:Name="KeyTitle" Text="Codex Setup" FontSize="34" FontWeight="Bold" Foreground="#1D1D1F" HorizontalAlignment="Center" Margin="0,26,0,0"/>
+          <TextBlock x:Name="KeySub" Text="Connect the Codex app to agentsii. Paste your API key and we do the rest." FontSize="15.5" Foreground="#6E6E73" TextAlignment="Center" TextWrapping="Wrap" Margin="24,8,24,0" LineHeight="22"/>
 
           <TextBlock Text="API KEY" FontSize="12" FontWeight="SemiBold" Foreground="#8E8E93" Margin="6,40,0,8"/>
           <Border x:Name="KeyBox" Background="White" BorderBrush="#E5E5EA" BorderThickness="1.5" CornerRadius="14" Height="56">
@@ -170,6 +170,7 @@
           <TextBlock Text="Your key is hidden and is never shown or saved in the log." Foreground="#8E8E93" FontSize="12.5" Margin="6,10,0,0"/>
 
           <Button x:Name="BtnContinue" Content="Continue" Style="{StaticResource BlueBtn}" Margin="0,34,0,0"/>
+          <Button x:Name="BtnSwitch" Content="" Style="{StaticResource LinkBtn}" Foreground="#0071E3" HorizontalAlignment="Center" Margin="0,14,0,0" Visibility="Collapsed"/>
 
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,22,0,0">
             <Ellipse Width="6" Height="6" Fill="#C7C7CC" Margin="0,0,10,0"/>
@@ -238,7 +239,7 @@
       </Grid>
 
       <!-- PAGE: done -->
-      <Grid x:Name="PageDone" Visibility="Collapsed">
+      <ScrollViewer x:Name="PageDone" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel VerticalAlignment="Top">
           <Grid Width="92" Height="92" HorizontalAlignment="Center" Margin="0,22,0,0">
             <Ellipse x:Name="DoneCircle" Fill="#34C759"/>
@@ -252,10 +253,11 @@
             <StackPanel x:Name="DoneInfo"/>
           </Border>
           <TextBlock x:Name="DoneHint" Text="To change the model later, use /model inside the Codex app." FontSize="13" Foreground="#8E8E93" TextAlignment="Center" TextWrapping="Wrap" Margin="10,14,10,0"/>
-          <Button x:Name="BtnDone" Content="Done" Style="{StaticResource PrimaryBtn}" Margin="0,22,0,0"/>
+          <Button x:Name="BtnDesktop" Content="Show the Claude Desktop file" Style="{StaticResource GhostBtn}" Margin="0,16,0,0" Visibility="Collapsed"/>
+          <Button x:Name="BtnDone" Content="Done" Style="{StaticResource PrimaryBtn}" Margin="0,12,0,0"/>
           <Button x:Name="BtnRetry" Content="Try again" Style="{StaticResource LinkBtn}" HorizontalAlignment="Center" Margin="0,6,0,0" Visibility="Collapsed"/>
         </StackPanel>
-      </Grid>
+      </ScrollViewer>
     </Grid>
 
     <!-- Footer -->

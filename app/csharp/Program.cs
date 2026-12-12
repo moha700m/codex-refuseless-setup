@@ -1,4 +1,4 @@
-// agentsii Codex Setup 2.1.0 -- entry point (GUI, or headless "--worker" mode used by the GUI and by tests)
+// agentsii Codex / Claude Setup 2.2.0 -- entry point (GUI, or headless "--worker" mode used by the GUI and by tests)
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -49,6 +49,12 @@ namespace Agentsii
         public static int Main(string[] args)
         {
             Engine.Init();
+            if (args.Contains("--bridge")) return Bridge.Run();             // the local relay for Claude (agentsii)
+            if (args.Contains("--open-claude")) return ClaudeCopy.Open();    // the Claude (agentsii) shortcuts
+            if (args.Contains("--remove-bridge")) return Bridge.Remove();    // remove Claude (agentsii) and the relay
+            // Claude Code: back to the user's Claude account, or back to agentsii (no key needed).
+            if (args.Contains("--use-claude-account")) { Engine.SwitchClaude(false); return 0; }
+            if (args.Contains("--use-agentsii")) { var sr = Engine.SwitchClaude(true); return sr.Code ? 0 : 1; }
             string mode = ArgValue(args, "--worker");
             if (mode == null) mode = Environment.GetEnvironmentVariable("AGENTSII_WORKER");
             if (!string.IsNullOrEmpty(mode))
@@ -97,6 +103,7 @@ namespace Agentsii
                     var s = Engine.Setup(key, model, models, ctx);
                     AddEvent(events, new Dictionary<string, object> {
                         { "t", "result" }, { "kind", "setup" }, { "ok", s.Ok }, { "tested", s.Tested }, { "default", s.Default },
+                        { "fast", s.Fast }, { "desktop", s.DesktopFile }, { "bridge", s.Bridge }, { "copyReady", s.CopyReady }, { "copyVersion", s.CopyVersion },
                         { "models", s.Models }, { "message", Engine.ProtectText(s.Message) } });
                     return 0;
                 }
@@ -142,6 +149,18 @@ namespace Agentsii
         readonly DispatcherTimer timer = new DispatcherTimer();
         Dictionary<string, object> pendingResult;
         bool busy;
+        string desktopFile = "";
+        bool copyReady; // Claude (agentsii), the second Claude app, is ready to open
+
+        static string[,] StepList()
+        {
+            if (Brand.Claude) return new[,] { { "desktop", "Claude (agentsii) app" }, { "node", "Node.js" }, { "claude", "Claude Code" }, { "config", "Claude settings" }, { "test", "Connection test" } };
+            return new[,] { { "node", "Node.js" }, { "codex", "Codex CLI" }, { "config", "Codex settings" }, { "test", "Connection test" } };
+        }
+
+        const string ClaudeDoneSub = "Open Claude (agentsii) from the Start menu or your desktop and pick a model. Claude Code: run claude in a new terminal (/model).";
+        const string ClaudeDoneHintReady = "Claude (agentsii) is a second Claude app with its own data. Your own Claude app and its sign-in are not changed.";
+        const string ClaudeDoneHint = "To use agentsii in a Claude app by hand: Help > Troubleshooting > Enable Developer Mode, then Developer > Configure Third-Party Inference > Import configuration. Pick the file, click Apply Changes, then Relaunch now.";
 
         T U<T>(string name) where T : class { return ui[name] as T; }
 
@@ -152,7 +171,8 @@ namespace Agentsii
             foreach (var n in new[] { "PageKey","PageModels","PageProgress","PageDone","KeyPwd","KeyTxt","BtnShow","BtnContinue","KeyError","KeyBox",
                 "ModelsSub","ModelsWarn","ModelsCount","ModelList","BtnSetup","BtnBackModels",
                 "ProgTitle","ProgSub","StepsPanel","LogScroll","LogText",
-                "DoneCircle","DoneTick","DoneBang","DoneTitle","DoneSub","DoneCard","DoneInfo","DoneHint","BtnDone","BtnRetry" })
+                "DoneCircle","DoneTick","DoneBang","DoneTitle","DoneSub","DoneCard","DoneInfo","DoneHint","BtnDone","BtnRetry",
+                "KeyTitle","KeySub","BtnDesktop","BtnSwitch" })
             {
                 ui[n] = (FrameworkElement)Window.FindName(n);
             }
@@ -163,6 +183,24 @@ namespace Agentsii
                 if (ico != null) Window.Icon = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(ico.Handle, Int32Rect.Empty, System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
             }
             catch { }
+
+            Window.Title = Brand.AppName;
+            if (Brand.Claude)
+            {
+                U<TextBlock>("KeyTitle").Text = "Claude Setup";
+                U<TextBlock>("KeySub").Text = "Adds Claude (agentsii), a second Claude app on agentsii models, and sets up Claude Code. Your own Claude app stays as it is. Paste your API key and we do the rest.";
+                U<TextBlock>("ModelsSub").Text = "This becomes the default. All models stay available in Claude (agentsii) and in Claude Code (/model).";
+                U<Button>("BtnSetup").Content = "Set up Claude";
+                U<TextBlock>("ProgTitle").Text = "Setting up Claude";
+                U<TextBlock>("DoneHint").Text = ClaudeDoneHint;
+                // The Claude done page has one more button and a longer hint: make it compact so Done fits without scrolling.
+                var badge = U<Ellipse>("DoneCircle").Parent as FrameworkElement;
+                if (badge != null) { badge.LayoutTransform = new ScaleTransform(0.72, 0.72); badge.Margin = new Thickness(0, 8, 0, 0); }
+                U<TextBlock>("DoneTitle").Margin = new Thickness(0, 12, 0, 0);
+                U<Border>("DoneCard").Margin = new Thickness(0, 16, 0, 0);
+                U<TextBlock>("DoneHint").Margin = new Thickness(10, 10, 10, 0);
+                U<Button>("BtnDesktop").Margin = new Thickness(0, 12, 0, 0);
+            }
 
             timer.Interval = TimeSpan.FromMilliseconds(350);
             timer.Tick += TimerTick;
@@ -175,12 +213,15 @@ namespace Agentsii
             U<Button>("BtnSetup").Click += (s, e) => StartSetup();
             U<Button>("BtnDone").Click += (s, e) => Window.Close();
             U<Button>("BtnRetry").Click += (s, e) => { ShowPage("PageKey"); ClearKeyError(); };
+            U<Button>("BtnDesktop").Click += (s, e) => { if (copyReady) OpenCopy(); else ShowDesktopFile(); };
+            U<Button>("BtnSwitch").Click += (s, e) => DoSwitch();
+            RefreshSwitch();
 
             Window.Closing += (s, e) =>
             {
                 if (busy)
                 {
-                    var r = MessageBox.Show("Setup is still running. Close anyway?", "agentsii Codex Setup", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                    var r = MessageBox.Show("Setup is still running. Close anyway?", Brand.AppName, MessageBoxButton.YesNo, MessageBoxImage.Warning);
                     if (r != MessageBoxResult.Yes) { e.Cancel = true; return; }
                     try { if (worker != null && !worker.HasExited) worker.Kill(); } catch { }
                 }
@@ -194,27 +235,37 @@ namespace Agentsii
                 var demo = new[] { "glm-5.3-abliterated", "glm-5.3-flash-abliterated", "deepseek-v4.1-flash-abliterated", "deepseek-v4.1-flash-fast", "minimax-m3.1-flash" };
                 if (shot == "models")
                 {
-                    foreach (var m in demo) U<ListBox>("ModelList").Items.Add(new ModelItem { Name = m, Note = m == "glm-5.3-abliterated" ? "Recommended" : "Refuseless model" });
+                    foreach (var m in demo) U<ListBox>("ModelList").Items.Add(new ModelItem { Name = m, Note = m == "glm-5.3-abliterated" ? "Recommended" : "agentsii model" });
                     U<ListBox>("ModelList").SelectedIndex = 0;
                     U<TextBlock>("ModelsCount").Text = "5 available";
                     ShowPage("PageModels");
                 }
                 else if (shot == "progress")
                 {
-                    BuildSteps(new[,] { { "node", "Node.js" }, { "codex", "Codex CLI" }, { "config", "Codex settings" }, { "test", "Connection test" } });
+                    BuildSteps(StepList());
+                    if (Brand.Claude) { U<TextBlock>("ProgTitle").Text = "Setting up Claude"; SetStep("desktop", "done", "Copied"); }
                     SetStep("node", "done", "v22.12.0");
-                    SetStep("codex", "running", "");
+                    SetStep(Brand.CliId, "running", "");
                     ShowPage("PageProgress");
+                    string pkg = Brand.Claude ? "@anthropic-ai%2fclaude-code" : "@openai%2fcodex";
                     foreach (var l in new[] {
-                        new[] { "ok", "Node.js is installed (v22.12.0)" }, new[] { "info", "Installing Codex CLI..." },
+                        new[] { "ok", "Node.js is installed (v22.12.0)" }, new[] { "info", "Installing " + (Brand.Claude ? "Claude Code" : "Codex CLI") + "..." },
                         new[] { "info", "This can take 1-3 minutes, please wait..." },
-                        new[] { "dim", "   npm http fetch GET 200 https://registry.npmjs.org/@openai%2fcodex 412ms" },
-                        new[] { "dim", "   npm http fetch GET 200 https://registry.npmjs.org/@openai%2fcodex-win32-x64 980ms" } }) AddLogLine(l[0], l[1]);
+                        new[] { "dim", "   npm http fetch GET 200 https://registry.npmjs.org/" + pkg + " 412ms" },
+                        new[] { "dim", "   npm http fetch GET 200 https://registry.npmjs.org/" + pkg + "-win32-x64 980ms" } }) AddLogLine(l[0], l[1]);
+                }
+                else if (shot == "done" && Brand.Claude)
+                {
+                    desktopFile = System.IO.Path.Combine(Engine.ClaudeDir, Engine.DesktopFileName);
+                    copyReady = true;
+                    U<TextBlock>("DoneHint").Text = ClaudeDoneHintReady;
+                    ShowDone(true, "You're all set", ClaudeDoneSub,
+                        new[] { new[] { "Default model", "glm-5.3-abliterated" }, new[] { "Models added", "10" }, new[] { "Background model", "deepseek-v4.1-flash-abliterated-fast" }, new[] { "Claude (agentsii) app", "Ready" }, new[] { "Connection test", "Passed" } });
                 }
                 else if (shot == "done")
                 {
                     ShowDone(true, "You're all set", "Close the Codex app and open it again. Your models are in the model list.",
-                        new[] { new[] { "Default model", "glm-5.3-abliterated" }, new[] { "Models added", "5" }, new[] { "Provider", "moha (Refuseless)" }, new[] { "Connection test", "Passed" } });
+                        new[] { new[] { "Default model", "glm-5.3-abliterated" }, new[] { "Models added", "5" }, new[] { "Provider", "agentsii" }, new[] { "Connection test", "Passed" } });
                 }
             }
 
@@ -250,6 +301,73 @@ namespace Agentsii
         {
             foreach (var p in new[] { "PageKey", "PageModels", "PageProgress", "PageDone" })
                 ui[p].Visibility = p == name ? Visibility.Visible : Visibility.Collapsed;
+            if (name == "PageKey") RefreshSwitch();
+        }
+
+        // ---------- Claude Code: switch between the user's Claude account and agentsii ----------
+        // The Claude apps need no switch: Claude (agentsii) is always on agentsii, the user's own Claude app on their account.
+
+        bool? switchState; // true: Claude Code is on agentsii now. false: on the account, can go back. null: not set up.
+
+        void RefreshSwitch()
+        {
+            var b = U<Button>("BtnSwitch");
+            switchState = null;
+            if (Brand.Claude) { try { switchState = Engine.ClaudeOnRefuseless(); } catch { } }
+            if (switchState == null) { b.Visibility = Visibility.Collapsed; return; }
+            b.Content = switchState.Value ? "Claude Code: use my Claude account instead" : "Claude Code: switch back to agentsii";
+            b.Visibility = Visibility.Visible;
+        }
+
+        void DoSwitch()
+        {
+            if (busy || switchState == null) return;
+            bool toRefuseless = !switchState.Value;
+            var q = toRefuseless
+                ? "Switch Claude Code (the claude command) back to agentsii?"
+                : "Switch Claude Code (the claude command) to your Claude account?\n\nClaude (agentsii) stays on agentsii, and your own Claude app stays on your account. Your agentsii setup is kept, so you can switch back here at any time.";
+            if (MessageBox.Show(q, Brand.AppName, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            busy = true;
+            var b = U<Button>("BtnSwitch");
+            b.IsEnabled = false;
+            b.Content = "Switching...";
+            U<Button>("BtnContinue").IsEnabled = false;
+            var t = new Thread(() =>
+            {
+                Engine.SwitchResult r = null;
+                string err = null;
+                try { r = Engine.SwitchClaude(toRefuseless); }
+                catch (Exception ex) { err = Engine.ProtectText(ex.Message); }
+                Window.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    busy = false;
+                    b.IsEnabled = true;
+                    U<Button>("BtnContinue").IsEnabled = true;
+                    RefreshSwitch();
+                    if (err != null) MessageBox.Show("Could not switch: " + err, Brand.AppName, MessageBoxButton.OK, MessageBoxImage.Error);
+                    else MessageBox.Show(SwitchDoneText(toRefuseless, r), Brand.AppName, MessageBoxButton.OK, MessageBoxImage.Information);
+                }));
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        static string SwitchDoneText(bool toRefuseless, Engine.SwitchResult r)
+        {
+            var sb = new StringBuilder();
+            if (toRefuseless)
+            {
+                sb.Append(r.Code ? "Done. Claude Code uses agentsii again: open a new terminal and run claude.\n" : "Claude Code had nothing to switch.\n");
+                if (!r.BridgeOk) sb.Append("\nThe local bridge did not start. If Claude (agentsii) cannot connect, run this setup again with your key.\n");
+            }
+            else
+            {
+                sb.Append(r.Code ? "Done. Claude Code uses your Claude account again: open a new terminal and run claude. If it asks, sign in with /login.\n"
+                    : "Claude Code was already on your Claude account.\n");
+                if (r.Desktop) sb.Append(r.DesktopRestarted ? "\nYour own Claude app is back on your Claude account (it was restarted).\n" : "\nYour own Claude app is back on your Claude account.\n");
+                sb.Append("\nClaude (agentsii) stays on agentsii. To switch Claude Code back, open this app and click \"Claude Code: switch back to agentsii\".");
+            }
+            return sb.ToString().TrimEnd();
         }
 
         void ToggleShow()
@@ -498,7 +616,7 @@ namespace Agentsii
             var k = KeyFromUi();
             ClearKeyError();
             if (k.Length == 0) { ShowKeyError("Please paste your API key."); return; }
-            if (k.Length < 8 || System.Text.RegularExpressions.Regex.IsMatch(k, @"\s")) { ShowKeyError("This does not look like a valid API key. Copy it again from Refuseless."); return; }
+            if (k.Length < 8 || System.Text.RegularExpressions.Regex.IsMatch(k, @"\s")) { ShowKeyError("This does not look like a valid API key. Copy it again."); return; }
             key = k;
             Engine.AddSecret(k);
             U<Button>("BtnContinue").IsEnabled = false;
@@ -515,9 +633,10 @@ namespace Agentsii
             var o = new Dictionary<string, object> { { "models", models }, { "ctx", ctx } };
             File.WriteAllText(mf, Json.Serialize(o), new UTF8Encoding(false));
             logLines.Clear(); U<TextBlock>("LogText").Text = "";
-            U<TextBlock>("ProgTitle").Text = "Setting up Codex";
-            U<TextBlock>("ProgSub").Text = "Please keep this window open. Installing can take a few minutes.";
-            BuildSteps(new[,] { { "node", "Node.js" }, { "codex", "Codex CLI" }, { "config", "Codex settings" }, { "test", "Connection test" } });
+            U<TextBlock>("ProgTitle").Text = Brand.Claude ? "Setting up Claude" : "Setting up Codex";
+            U<TextBlock>("ProgSub").Text = Brand.Claude ? "Please keep this window open. Getting the Claude app and installing can take a few minutes."
+                : "Please keep this window open. Installing can take a few minutes.";
+            BuildSteps(StepList());
             ShowPage("PageProgress");
             AddLogLine("info", "Default model: " + chosen);
             StartWorkerJob("setup", chosen, mf);
@@ -550,7 +669,7 @@ namespace Agentsii
                 if (cd != null) foreach (var kv in cd) { try { ctx[kv.Key] = Convert.ToDouble(kv.Value); } catch { } }
                 var list = U<ListBox>("ModelList");
                 list.Items.Clear();
-                foreach (var m in models) list.Items.Add(new ModelItem { Name = m, Note = m == "glm-5.3-abliterated" ? "Recommended" : "Refuseless model" });
+                foreach (var m in models) list.Items.Add(new ModelItem { Name = m, Note = m == "glm-5.3-abliterated" ? "Recommended" : "agentsii model" });
                 if (list.Items.Count > 0) list.SelectedIndex = 0;
                 U<TextBlock>("ModelsCount").Text = models.Count + " available";
                 if (!B(res, "fetched"))
@@ -570,7 +689,19 @@ namespace Agentsii
                     return;
                 }
                 var ms = StrList(Json.Get(res, "models"));
-                var rows = new List<string[]> { new[] { "Default model", S(res, "default") }, new[] { "Models added", ms.Count.ToString() }, new[] { "Provider", "moha (Refuseless)" } };
+                if (Brand.Claude)
+                {
+                    desktopFile = S(res, "desktop");
+                    copyReady = B(res, "copyReady");
+                    U<TextBlock>("DoneHint").Text = copyReady ? ClaudeDoneHintReady : ClaudeDoneHint;
+                    var crows = new List<string[]> { new[] { "Default model", S(res, "default") }, new[] { "Models added", ms.Count.ToString() }, new[] { "Background model", S(res, "fast") },
+                        new[] { "Claude (agentsii) app", copyReady ? "Ready" : "Not ready (see log)" } };
+                    crows.Add(new[] { "Connection test", B(res, "tested") ? "Passed" : "Needs attention" });
+                    if (B(res, "tested") && copyReady) ShowDone(true, "You're all set", ClaudeDoneSub, crows.ToArray());
+                    else ShowDone(false, "Almost done", "Settings were saved. " + S(res, "message"), crows.ToArray());
+                    return;
+                }
+                var rows = new List<string[]> { new[] { "Default model", S(res, "default") }, new[] { "Models added", ms.Count.ToString() }, new[] { "Provider", "agentsii" } };
                 if (B(res, "tested"))
                 {
                     rows.Add(new[] { "Connection test", "Passed" });
@@ -582,6 +713,31 @@ namespace Agentsii
                     ShowDone(false, "Almost done", "Settings were saved. " + S(res, "message"), rows.ToArray());
                 }
             }
+        }
+
+        // Opens Claude (agentsii) through its launcher, as its shortcuts do.
+        void OpenCopy()
+        {
+            try
+            {
+                var exe = File.Exists(Bridge.ExePath) ? Bridge.ExePath : Process.GetCurrentProcess().MainModule.FileName;
+                var psi = new ProcessStartInfo(exe, "--open-claude");
+                psi.UseShellExecute = false;
+                Process.Start(psi);
+            }
+            catch (Exception e) { MessageBox.Show("Could not open Claude (agentsii): " + Engine.ProtectText(e.Message), Brand.AppName, MessageBoxButton.OK, MessageBoxImage.Error); }
+        }
+
+        void ShowDesktopFile()
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(desktopFile) && File.Exists(desktopFile))
+                    Process.Start("explorer.exe", "/select,\"" + desktopFile + "\"");
+                else if (Directory.Exists(Engine.ClaudeDir))
+                    Process.Start("explorer.exe", "\"" + Engine.ClaudeDir + "\"");
+            }
+            catch { }
         }
 
         UIElement NewInfoRow(string label, string value, bool last)
@@ -608,6 +764,12 @@ namespace Agentsii
             info.Children.Clear();
             for (int i = 0; i < rows.Length; i++) info.Children.Add(NewInfoRow(rows[i][0], rows[i][1], i == rows.Length - 1));
             U<Border>("DoneCard").Visibility = rows.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            // Claude: "Open Claude (agentsii)" when it is ready; otherwise the import file, a way to set up a Claude app by hand.
+            var bd = U<Button>("BtnDesktop");
+            bool fileThere = Brand.Claude && !string.IsNullOrEmpty(desktopFile) && File.Exists(desktopFile);
+            bd.Content = copyReady ? "Open Claude (agentsii)" : "Show the Claude Desktop file";
+            bd.Style = Window.TryFindResource(copyReady ? "BlueBtn" : "GhostBtn") as Style ?? bd.Style;
+            bd.Visibility = Brand.Claude && (copyReady || fileThere) ? Visibility.Visible : Visibility.Collapsed;
             if (ok)
             {
                 U<Ellipse>("DoneCircle").Fill = Col("#34C759");
@@ -620,7 +782,7 @@ namespace Agentsii
                 U<Ellipse>("DoneCircle").Fill = Col("#FF9F0A");
                 U<System.Windows.Shapes.Path>("DoneTick").Visibility = Visibility.Collapsed; U<TextBlock>("DoneBang").Visibility = Visibility.Visible;
                 U<Button>("BtnRetry").Visibility = Visibility.Visible;
-                U<TextBlock>("DoneHint").Visibility = Visibility.Collapsed;
+                U<TextBlock>("DoneHint").Visibility = Brand.Claude && (copyReady || fileThere) ? Visibility.Visible : Visibility.Collapsed;
             }
         }
     }

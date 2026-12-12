@@ -1,4 +1,4 @@
-name: Build agentsii Codex Setup app
+name: Build agentsii Codex + Claude Setup apps
 
 on:
   workflow_dispatch:
@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build exe (plain C#, .NET Framework 4.8 compiler)
+      - name: Build exes (plain C#, .NET Framework 4.8 compiler) -- Codex + Claude
         shell: powershell
         run: |
           $csc = Get-ChildItem "$env:WINDIR\Microsoft.NET\Framework64" -Directory -Filter "v4*" -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'csc.exe' } | Where-Object { Test-Path $_ } | Sort-Object | Select-Object -Last 1
@@ -35,36 +35,48 @@ jobs:
           $fw = Split-Path $csc
           if (-not (Test-Path "$fw\WPF\PresentationFramework.dll")) { $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319" }
           New-Item -ItemType Directory -Force dist | Out-Null
-          & $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /codepage:65001 `
-            /win32icon:app\csharp\agentsii.ico /win32manifest:app\csharp\app.manifest `
-            /resource:app\csharp\ui.xaml,ui.xaml `
-            /r:"$fw\WPF\PresentationFramework.dll" /r:"$fw\WPF\PresentationCore.dll" /r:"$fw\WPF\WindowsBase.dll" `
-            /r:System.Xaml.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Drawing.dll `
-            /out:dist\agentsii-Codex-Setup.exe app\csharp\Engine.cs app\csharp\Program.cs app\csharp\AssemblyInfo.cs
-          if ($LASTEXITCODE -ne 0) { throw "csc failed" }
-          $f = Get-Item dist\agentsii-Codex-Setup.exe
-          $f | Select-Object Name, Length
-          $f.VersionInfo | Format-List FileDescription, ProductName, CompanyName, LegalCopyright, FileVersion, ProductVersion
+          # Same source, two builds: default = Codex, /define:CLAUDE = Claude Code (+ Claude Desktop import file)
+          $builds = @(
+            @{ Out = 'agentsii-Codex-Setup.exe'; Defines = @() },
+            @{ Out = 'agentsii-Claude-Setup.exe'; Defines = @('/define:CLAUDE') }
+          )
+          foreach ($b in $builds) {
+            $defs = $b.Defines
+            & $csc /nologo /target:winexe /platform:x64 /optimize+ /debug- /codepage:65001 @defs `
+              /win32icon:app\csharp\agentsii.ico /win32manifest:app\csharp\app.manifest `
+              /resource:app\csharp\ui.xaml,ui.xaml `
+              /r:"$fw\WPF\PresentationFramework.dll" /r:"$fw\WPF\PresentationCore.dll" /r:"$fw\WPF\WindowsBase.dll" `
+              /r:System.Xaml.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Drawing.dll `
+              /out:"dist\$($b.Out)" app\csharp\Engine.cs app\csharp\Bridge.cs app\csharp\ClaudeCopy.cs app\csharp\Program.cs app\csharp\AssemblyInfo.cs
+            if ($LASTEXITCODE -ne 0) { throw "csc failed for $($b.Out)" }
+            $f = Get-Item "dist\$($b.Out)"
+            $f | Select-Object Name, Length
+            $f.VersionInfo | Format-List FileDescription, ProductName, CompanyName, LegalCopyright, FileVersion, ProductVersion
+          }
 
       - name: Static checks (embedded PowerShell host? signature? Defender scan)
         shell: powershell
         run: |
-          $exe = (Resolve-Path dist\agentsii-Codex-Setup.exe).Path
-          $bytes = [IO.File]::ReadAllBytes($exe)
-          $ascii = [Text.Encoding]::ASCII.GetString($bytes)
-          $uni = [Text.Encoding]::Unicode.GetString($bytes)
-          foreach ($needle in 'System.Management.Automation', 'ps2exe', 'powershell.exe') {
-            $hit = $ascii.Contains($needle) -or $uni.Contains($needle)
-            "contains '$needle': $hit"
-          }
-          $sig = Get-AuthenticodeSignature $exe
-          "Authenticode status: $($sig.Status)"
           $mp = Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform" -Filter MpCmdRun.exe -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
           if (-not $mp) { $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
           "MpCmdRun: $mp"
           & $mp -SignatureUpdate 2>&1 | Select-Object -Last 2
-          & $mp -Scan -ScanType 3 -File $exe -DisableRemediation 2>&1
-          "Defender scan exit code: $LASTEXITCODE (0 = no threat found)"
+          foreach ($name in 'agentsii-Codex-Setup.exe', 'agentsii-Claude-Setup.exe') {
+            "########## $name"
+            $exe = (Resolve-Path "dist\$name").Path
+            $bytes = [IO.File]::ReadAllBytes($exe)
+            $ascii = [Text.Encoding]::ASCII.GetString($bytes)
+            $uni = [Text.Encoding]::Unicode.GetString($bytes)
+            foreach ($needle in 'System.Management.Automation', 'ps2exe', 'powershell.exe') {
+              $hit = $ascii.Contains($needle) -or $uni.Contains($needle)
+              "contains '$needle': $hit"
+              if ($hit) { throw "$name contains $needle" }
+            }
+            $sig = Get-AuthenticodeSignature $exe
+            "Authenticode status: $($sig.Status)"
+            & $mp -Scan -ScanType 3 -File $exe -DisableRemediation 2>&1
+            "Defender scan exit code: $LASTEXITCODE (0 = no threat found)"
+          }
 
       - name: Compare with previous ps2exe build (v2.0.1) - Defender scan
         shell: powershell
@@ -82,7 +94,7 @@ jobs:
           & $mp -Scan -ScanType 3 -File "$PWD\compare\v2.0.1-ps2exe.exe" -DisableRemediation 2>&1
           "Defender scan (v2.0.1) exit code: $LASTEXITCODE (0 = no threat found)"
 
-      - name: Start mock Refuseless server
+      - name: Start mock API server
         shell: powershell
         run: |
           $env:MOCK_KEY = 'sk-test-123'
@@ -139,25 +151,398 @@ jobs:
           if ($cfg -notmatch 'model = "deepseek-v4.1-flash-fast"') { throw 'chosen model not written' }
           if ($cfg -notmatch 'wire_api = "responses"') { throw 'wire_api missing' }
           if ($cfg -match 'sk-test-123') { throw 'key in config' }
+          # what the app shows and writes carries its own name only
+          $named = @(Select-String -Path "$h\ev-*.jsonl", "$env:CODEX_HOME\*.toml" -Pattern 'refuseless' | Select-Object -First 5)
+          if ($named.Count -ne 0) { $named | ForEach-Object { "$($_.Filename): $($_.Line)" }; throw 'the provider name is shown' }
+          if ($cfg -notmatch 'name = "agentsii"') { throw 'the provider is not named agentsii in Codex' }
           if ($p.ExitCode -ne 0) { throw "setup exit $($p.ExitCode)" }
           $last = (Get-Content "$h\ev-setup.jsonl" | Where-Object { $_ -match '"t":"result"' } | Select-Object -Last 1)
           if ($last -notmatch '"ok":true') { throw "setup result not ok: $last" }
           if ($last -notmatch '"tested":true') { throw "setup tests did not pass: $last" }
           'setup worker: OK'
 
+      - name: Headless worker test (fetch + setup) against mock -- Claude build
+        shell: powershell
+        run: |
+          $h = Join-Path $env:RUNNER_TEMP 'home-claude'
+          New-Item -ItemType Directory -Force "$h\.claude" | Out-Null
+          $env:USERPROFILE = $h; $env:HOME = $h
+          $env:MOHA_BASE_URL = 'http://127.0.0.1:18080/v1'
+          $env:AGENTSII_BRIDGE_PORT = '18181'
+          $exe = (Resolve-Path dist\agentsii-Claude-Setup.exe).Path
+          $env:AGENTSII_NPM_TIMEOUT = '300'
+          "node: $(node --version)  npm: $(npm --version)"
+          # an existing settings.json: setup must keep the user's own keys, drop ANTHROPIC_API_KEY and back the file up
+          '{ "theme": "dark", "env": { "ANTHROPIC_API_KEY": "sk-ant-old", "MY_VAR": "keep" }, "permissions": { "allow": ["Bash(ls:*)"] } }' | Set-Content -Encoding ascii "$h\.claude\settings.json"
+          # the user's own Claude app, set up by an older version of this setup: our entry applied next to the user's own
+          # configuration. Setup must take ours out and apply the user's own again.
+          $lib = Join-Path $env:LOCALAPPDATA 'Claude-3p\configLibrary'
+          $eid = '7a3c9e52-1f4b-4d8a-b6e0-2c5d8f1a9e37'
+          New-Item -ItemType Directory -Force $lib | Out-Null
+          '{"inferenceProvider":"gateway","inferenceGatewayBaseUrl":"http://127.0.0.1:47821"}' | Set-Content -Encoding ascii "$lib\$eid.json"
+          '{"inferenceProvider":"bedrock"}' | Set-Content -Encoding ascii "$lib\user-own.json"
+          '{"appliedId":"user-own","entries":[{"id":"user-own","name":"Work"}]}' | Set-Content -Encoding ascii "$lib\_meta.before-agentsii.json"
+          ('{"appliedId":"' + $eid + '","entries":[{"id":"user-own","name":"Work"},{"id":"' + $eid + '","name":"Refuseless (agentsii)"}]}') | Set-Content -Encoding ascii "$lib\_meta.json"
+          # the user's own Claude starts at sign-in: Claude (agentsii) must never take that entry
+          $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $usersRun = '"C:\Users\someone\AppData\Local\AnthropicClaude\claude.exe" --startup'
+          if (-not (Test-Path $runKey)) { New-Item -Path $runKey -Force | Out-Null }   # a fresh runner has no Run key
+          Set-ItemProperty $runKey -Name 'Claude' -Value $usersRun
+          # shortcuts and the import file an older version of this setup named "Claude (Refuseless)": setup replaces them
+          $ws0 = New-Object -ComObject WScript.Shell
+          $oldLnks = (Join-Path ([Environment]::GetFolderPath('Programs', 'DoNotVerify')) 'Claude (Refuseless).lnk'), (Join-Path ([Environment]::GetFolderPath('DesktopDirectory', 'DoNotVerify')) 'Claude (Refuseless).lnk')
+          foreach ($l in $oldLnks) {
+            New-Item -ItemType Directory -Force (Split-Path $l) | Out-Null
+            $s0 = $ws0.CreateShortcut($l); $s0.TargetPath = "$env:WINDIR\notepad.exe"; $s0.Save()
+            if (-not (Test-Path $l)) { throw "could not make $l" }
+          }
+          '{"inferenceProvider":"gateway"}' | Set-Content -Encoding ascii "$h\.claude\claude-desktop-refuseless.json"
+          function Run-Worker($argStr, $timeoutSec, $mode, $evFile, $modelsFile) {
+            $env:AGENTSII_WORKER = $mode
+            $env:AGENTSII_EVENTS = $evFile
+            if ($modelsFile) { $env:AGENTSII_MODELS_FILE = $modelsFile }
+            $p = Start-Process $exe -ArgumentList $argStr -PassThru
+            if (-not $p.WaitForExit($timeoutSec * 1000)) {
+              Stop-Process -Id $p.Id -Force
+              Get-Process | Where-Object { $_.ProcessName -match 'agentsii' } | Stop-Process -Force
+              "worker timed out: $argStr"
+            }
+            foreach ($v in 'AGENTSII_WORKER', 'AGENTSII_EVENTS', 'AGENTSII_MODELS_FILE') { Remove-Item ('Env:\' + $v) -ErrorAction SilentlyContinue }
+            return $p
+          }
+
+          $env:MOHA_SETUP_KEY = 'sk-test-123'
+          $p = Run-Worker "--worker fetch --events `"$h\ev-fetch.jsonl`"" 120 'fetch' "$h\ev-fetch.jsonl"
+          "fetch exit: $($p.ExitCode)"
+          Get-Content "$h\ev-fetch.jsonl"
+
+          '{"models":["glm-5.3-abliterated","deepseek-v4.1-flash-fast","minimax-m3.1-flash","glm-5.3-flash-abliterated"],"ctx":{"glm-5.3-abliterated":1048576}}' | Set-Content -Encoding ascii "$h\models.json"
+          $env:AGENTSII_MODEL = 'deepseek-v4.1-flash-fast'
+          $t0 = Get-Date
+          $p = Run-Worker "--worker setup --events `"$h\ev-setup.jsonl`" --models `"$h\models.json`"" 1500 'setup' "$h\ev-setup.jsonl" "$h\models.json"
+          "setup exit: $($p.ExitCode) after $([int]((Get-Date) - $t0).TotalSeconds) s"
+          Get-Content "$h\ev-setup.jsonl" | Where-Object { $_ -notmatch '"level":"dim"' -and $_ -notmatch '"state":"running","detail":"(Downloading|Unpacking|Copying)' }
+          "---- settings.json (key masked)"
+          (Get-Content "$h\.claude\settings.json" -Raw).Replace('sk-test-123', '<KEY>')
+
+          $leaks = (Select-String -Path "$h\ev-*.jsonl" -Pattern 'sk-test-123' -SimpleMatch | Measure-Object).Count
+          "key occurrences in event logs (must be 0): $leaks"
+          if ($leaks -ne 0) { throw 'key leaked' }
+          # the first step is the Claude app, and it reported its progress
+          $firstStep = (Get-Content "$h\ev-setup.jsonl" | Where-Object { $_ -match '"t":"step"' } | Select-Object -First 1)
+          if ($firstStep -notmatch '"id":"desktop"') { throw "the Claude app is not the first step: $firstStep" }
+          if (-not (Select-String -Path "$h\ev-setup.jsonl" -Pattern '"detail":"Downloading \d+' -Quiet)) { throw 'no download progress' }
+          if (-not (Select-String -Path "$h\ev-setup.jsonl" -Pattern '"id":"desktop","state":"done","detail":"Downloaded"' -Quiet)) { throw 'the Claude app step did not finish' }
+          $j = Get-Content "$h\.claude\settings.json" -Raw | ConvertFrom-Json
+          if ($j.model -ne 'deepseek-v4.1-flash-fast') { throw 'chosen model not written' }
+          if ($j.env.ANTHROPIC_BASE_URL -ne 'http://127.0.0.1:18080') { throw 'base url wrong' }
+          if ($j.env.ANTHROPIC_AUTH_TOKEN -ne 'sk-test-123') { throw 'auth token missing' }
+          if ($j.env.ANTHROPIC_DEFAULT_HAIKU_MODEL -ne 'glm-5.3-flash-abliterated') { throw 'background model wrong' }
+          if ($j.env.ANTHROPIC_API_KEY) { throw 'old ANTHROPIC_API_KEY kept' }
+          if ($j.env.MY_VAR -ne 'keep' -or $j.theme -ne 'dark' -or -not $j.permissions) { throw 'user settings lost' }
+          if (@($j.modelPicker.options).Count -ne 4 -or -not $j.modelPicker.replaceBuiltInOptions) { throw 'modelPicker wrong' }
+          if (-not (Test-Path "$h\.claude\settings.before-agentsii.json")) { throw 'no backup' }
+          $d = Get-Content "$h\.claude\claude-desktop-agentsii.json" -Raw | ConvertFrom-Json
+          if (Test-Path "$h\.claude\claude-desktop-refuseless.json") { throw 'the older import file (it holds the key) is still there' }
+          if ($d.inferenceProvider -ne 'gateway' -or $d.inferenceGatewayBaseUrl -ne 'http://127.0.0.1:18181' -or @($d.inferenceModels).Count -ne 4) { throw 'desktop file wrong' }
+          if ($d.inferenceCredentialKind -ne 'static' -or @($d.inferenceModels | Where-Object { $_.behavesAs -ne 'claude-sonnet-5' }).Count -ne 0) { throw 'desktop file: credential kind or behavesAs missing' }
+          # Claude Desktop rejects non-Claude names: every route must be a versionless claude-sonnet alias
+          if (@($d.inferenceModels | Where-Object { $_.name -notmatch '^claude-sonnet-agentsii-\d{4}$' }).Count -ne 0) { throw 'desktop file: model names are not Claude-style aliases' }
+          $chosenRoute = @($d.inferenceModels | Where-Object { $_.labelOverride -eq 'deepseek-v4.1-flash-fast' })[0].name
+          if (-not $chosenRoute -or @($d.inferenceModels)[0].name -ne $chosenRoute) { throw 'desktop file: chosen model not first' }
+          if ($p.ExitCode -ne 0) { throw "setup exit $($p.ExitCode)" }
+          $last = (Get-Content "$h\ev-setup.jsonl" | Where-Object { $_ -match '"t":"result"' } | Select-Object -Last 1)
+          if ($last -notmatch '"ok":true') { throw "setup result not ok: $last" }
+          if ($last -notmatch '"tested":true') { throw "setup tests did not pass: $last" }
+          if ($last -notmatch '"bridge":"http://127.0.0.1:18181"') { throw "bridge not reported as working: $last" }
+          if ($last -notmatch '"copyReady":true') { throw "Claude (agentsii) not reported ready: $last" }
+          'Claude setup worker: OK'
+
+          # ---- Claude (agentsii): Anthropic's app, unpacked, with its own configuration ----
+          $bd = Join-Path $env:LOCALAPPDATA 'agentsii'
+          $app = "$bd\claude-app"
+          "---- $bd"; Get-ChildItem $bd | Select-Object Name, Length | Format-Table -AutoSize | Out-String
+          if (-not (Test-Path "$app\claude.exe") -or -not (Test-Path "$app\resources\app.asar")) { throw 'Claude app copy missing' }
+          if (Test-Path "$bd\claude-app.new") { throw 'staging folder left behind' }
+          if (Test-Path "$bd\claude-download.msix") { throw 'download left behind' }
+          $sig = Get-AuthenticodeSignature "$app\claude.exe"
+          "claude.exe: $($sig.Status), $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Anthropic') { throw 'claude.exe is not signed by Anthropic' }
+          $src = Get-Content "$app\agentsii-source.json" -Raw | ConvertFrom-Json
+          "copy: $($src | ConvertTo-Json -Compress)"
+          if ($src.from -ne 'download' -or -not $src.version) { throw 'expected a download (no Claude on the runner)' }
+          if (@(Get-ChildItem $app -Recurse -Filter '*%*').Count -ne 0) { throw 'percent-encoded file names left' }
+          $clib = "$bd\claude-data\Local\Claude-3p\configLibrary"
+          $cm = Get-Content "$clib\_meta.json" -Raw | ConvertFrom-Json
+          if ($cm.appliedId -ne $eid) { throw 'copy: configuration not applied' }
+          if (@($cm.entries | Where-Object { $_.id -eq $eid })[0].name -ne 'agentsii') { throw "copy: the configuration is not named agentsii: $($cm | ConvertTo-Json -Compress)" }
+          $c = Get-Content "$clib\$eid.json" -Raw | ConvertFrom-Json
+          if ($c.inferenceGatewayBaseUrl -ne 'http://127.0.0.1:18181' -or @($c.inferenceModels).Count -ne 4 -or $c.inferenceGatewayApiKey -ne 'sk-test-123') { throw 'copy: configuration wrong' }
+          if ($c.deploymentMode -ne '3p' -or $c.disableDeploymentModeChooser -ne $true -or $c.disableDeepLinkRegistration -ne $true -or $c.disableAutoUpdates -ne $true) { throw 'copy: isolation settings missing' }
+          if (-not (Test-Path "$bd\claude-data\Roaming\Claude")) { throw 'copy: no user data folder' }
+          'Claude (agentsii) files and configuration: OK'
+
+          # ---- the user's own Claude app: our older entry is gone, their own configuration is applied again ----
+          if (Test-Path "$lib\$eid.json") { throw "older agentsii entry still in the user's own Claude app" }
+          $meta = Get-Content "$lib\_meta.json" -Raw | ConvertFrom-Json
+          if ($meta.appliedId -ne 'user-own' -or @($meta.entries).Count -ne 1 -or -not (Test-Path "$lib\user-own.json")) { throw "user's own Claude app not given back: $($meta | ConvertTo-Json -Compress)" }
+          "The user's own Claude app is back on its own configuration: OK"
+
+          # ---- shortcuts: Start menu and desktop, through the launcher, with their own AppUserModelID ----
+          $ws = New-Object -ComObject WScript.Shell
+          $sa = New-Object -ComObject Shell.Application
+          foreach ($lnk in (Join-Path ([Environment]::GetFolderPath('Programs')) 'Claude (agentsii).lnk'), (Join-Path ([Environment]::GetFolderPath('DesktopDirectory', 'DoNotVerify')) 'Claude (agentsii).lnk')) {
+            if (-not (Test-Path $lnk)) { throw "shortcut missing: $lnk" }
+            $s = $ws.CreateShortcut($lnk)
+            $aumid = $sa.NameSpace((Split-Path $lnk)).ParseName((Split-Path $lnk -Leaf)).ExtendedProperty('System.AppUserModel.ID')
+            "shortcut: $lnk -> $($s.TargetPath) $($s.Arguments) | icon $($s.IconLocation) | AUMID $aumid"
+            if ($s.TargetPath -ne "$bd\agentsii-bridge.exe" -or $s.Arguments -ne '--open-claude' -or $aumid -ne 'agentsii.Claude') { throw "shortcut wrong: $lnk" }
+          }
+          foreach ($l in $oldLnks) { if (Test-Path $l) { throw "older shortcut still there: $l" } }
+          try { Get-StartApps | Where-Object { $_.Name -match 'Claude' } | Format-Table -AutoSize | Out-String } catch { "Get-StartApps: $_" }
+          if ((Get-ItemProperty $runKey).Claude -ne $usersRun) { throw "the user's Claude start-at-sign-in entry changed" }
+          if ((Get-Content "$bd\claude-run-value.txt" -Raw) -ne $usersRun) { throw "the user's Claude start-at-sign-in entry was not noted" }
+          'Claude (agentsii) shortcuts: OK'
+
+          # ---- the bridge ----
+          "---- bridge.json"; Get-Content "$bd\bridge.json"
+          if ((Get-Content "$bd\bridge.json" -Raw) -match 'sk-test-123') { throw 'key stored in bridge.json' }
+          if (-not (Test-Path "$bd\agentsii-bridge.exe")) { throw 'bridge exe not installed' }
+          if (Get-Item "$bd\agentsii-bridge.exe" -Stream Zone.Identifier -ErrorAction SilentlyContinue) { throw 'bridge exe carries a download mark' }
+          $run = (Get-ItemProperty $runKey -ErrorAction SilentlyContinue).'agentsii Claude bridge'
+          "Run entry: $run"
+          if ($run -notmatch 'agentsii-bridge\.exe" --bridge$') { throw 'bridge not set to start at sign-in' }
+          if (-not (Get-Process agentsii-bridge -ErrorAction SilentlyContinue)) { throw 'bridge process not running' }
+          $health = Invoke-RestMethod http://127.0.0.1:18181/agentsii/health
+          if (-not $health.ok -or $health.models -ne 4) { throw "bridge health wrong: $($health | ConvertTo-Json -Compress)" }
+          $hdr = @{ Authorization = 'Bearer sk-test-123'; 'anthropic-version' = '2023-06-01' }
+          # effort "medium" is rejected by the mock for this model; the bridge must lift it to "high"
+          $body = @{ model = $chosenRoute; max_tokens = 64; output_config = @{ effort = 'medium' }; messages = @(@{ role = 'user'; content = 'hi' }) } | ConvertTo-Json -Depth 5 -Compress
+          $r = Invoke-WebRequest -UseBasicParsing -Method Post http://127.0.0.1:18181/v1/messages -Headers $hdr -ContentType 'application/json' -Body $body
+          "bridge non-stream: $($r.StatusCode) $($r.Content)"
+          if (($r.Content | ConvertFrom-Json).model -ne 'deepseek-v4.1-flash-fast') { throw 'bridge did not map the route to the real model' }
+          $body = @{ model = $chosenRoute; max_tokens = 64; stream = $true; messages = @(@{ role = 'user'; content = 'hi' }) } | ConvertTo-Json -Depth 5 -Compress
+          $r = Invoke-WebRequest -UseBasicParsing -Method Post 'http://127.0.0.1:18181/v1/messages?beta=true' -Headers $hdr -ContentType 'application/json' -Body $body
+          if ($r.Content -notmatch 'message_stop' -or $r.Content -notmatch '"text": "OK"') { throw "bridge stream wrong: $($r.Content)" }
+          'bridge stream: OK'
+          # a wrong key: the server's error names the provider (like some do); the bridge must pass the 401 on in its own name
+          $code = 0; $errBody = ''
+          try { Invoke-WebRequest -UseBasicParsing -Method Post http://127.0.0.1:18181/v1/messages -Headers @{ Authorization = 'Bearer wrong' } -ContentType 'application/json' -Body $body | Out-Null }
+          catch {
+            $er = $_
+            $code = [int]$er.Exception.Response.StatusCode
+            $errBody = "$($er.ErrorDetails.Message)"
+            if (-not $errBody) { try { $st = $er.Exception.Response.GetResponseStream(); if ($st.CanSeek) { $st.Position = 0 }; $errBody = (New-Object IO.StreamReader($st)).ReadToEnd() } catch { } }
+          }
+          "bridge 401: $errBody"
+          if ($code -ne 401) { throw "bridge should pass the 401 through, got $code" }
+          if ($errBody -match 'refuseless' -or $errBody -notmatch 'agentsii') { throw "the bridge passed the provider's name on: $errBody" }
+          if (($errBody | ConvertFrom-Json).error.type -ne 'authentication_error') { throw "the 401 body is not the server's error any more: $errBody" }
+          "---- bridge.log"; Get-Content "$bd\bridge.log"
+          if ((Get-Content "$bd\bridge.log" -Raw) -match 'sk-test-123') { throw 'key in bridge.log' }
+          'Claude (agentsii) bridge: OK'
+
+          # ---- what the app shows and writes carries its own name only ----
+          $named = @(Select-String -Path "$h\ev-*.jsonl", "$h\.claude\settings.json", "$h\.claude\claude-desktop-agentsii.json", "$clib\*.json", "$lib\_meta.json", "$bd\bridge.json", "$bd\bridge.log", "$app\agentsii-source.json" -Pattern 'refuseless' | Select-Object -First 5)
+          if ($named.Count -ne 0) { $named | ForEach-Object { "$($_.Path): $($_.Line)" }; throw 'the provider name is shown' }
+          if (@($j.modelPicker.options | Where-Object { $_.description -notmatch '^agentsii' }).Count -ne 0) { throw 'Claude Code model descriptions are not agentsii' }
+          'Only the agentsii name: OK'
+
+      - name: Claude (agentsii) next to the user's own Claude -- launch + screenshots
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          Add-Type @'
+          using System; using System.Runtime.InteropServices;
+          public static class Win2 {
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+          }
+          '@
+          New-Item -ItemType Directory -Force shots, diag | Out-Null
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("$PWD\shots\$name.png", [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose(); $bmp.Dispose()
+          }
+          function Show-Procs { Get-Process claude -ErrorAction SilentlyContinue | Select-Object Id, Path, MainWindowTitle, MainWindowHandle | Format-Table -AutoSize | Out-String -Width 300 }
+          $h = Join-Path $env:RUNNER_TEMP 'home-claude'
+          $env:USERPROFILE = $h; $env:HOME = $h
+          $bd = Join-Path $env:LOCALAPPDATA 'agentsii'
+          $app = "$bd\claude-app"
+          $eid = '7a3c9e52-1f4b-4d8a-b6e0-2c5d8f1a9e37'
+          # "The user's own Claude": the same app files elsewhere, run the normal way (its data in %APPDATA%\Claude and
+          # %LOCALAPPDATA%\Claude-3p). It opens at the Claude.ai sign-in.
+          $orig = Join-Path $env:RUNNER_TEMP 'users-claude'
+          Copy-Item $app $orig -Recurse
+          Remove-Item "$env:LOCALAPPDATA\Claude-3p" -Recurse -Force -ErrorAction SilentlyContinue
+          Start-Process "$orig\claude.exe" | Out-Null
+          Start-Sleep 25
+          Show-Procs
+          Shot 'claude-users-own'
+          # Claude (agentsii), opened from its Start menu shortcut, the way the user opens it
+          Start-Process (Join-Path ([Environment]::GetFolderPath('Programs')) 'Claude (agentsii).lnk')
+          Start-Sleep 45
+          $all = @(Get-Process claude -ErrorAction SilentlyContinue)
+          Show-Procs
+          $mine = @($all | Where-Object { $_.Path -like "$app\*" })
+          $theirs = @($all | Where-Object { $_.Path -like "$orig\*" })
+          "Claude (agentsii) processes: $($mine.Count); the user's own Claude processes: $($theirs.Count)"
+          $w = $mine | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+          if ($w) { [void][Win2]::ShowWindow($w.MainWindowHandle, 9); [void][Win2]::SetForegroundWindow($w.MainWindowHandle); Start-Sleep 3; "window: $($w.MainWindowTitle)" }
+          Shot 'claude-agentsii'
+
+          # ---- first run: "Continue" on the gateway welcome page, then one message from the app through the bridge ----
+          # Reported, not enforced yet: it drives the app's screen through UI Automation.
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+          Add-Type @'
+          using System; using System.Runtime.InteropServices;
+          public static class Mouse {
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
+            public static void Click(int x, int y) { SetCursorPos(x, y); mouse_event(2, 0, 0, 0, UIntPtr.Zero); mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
+          }
+          '@
+          $AE = [System.Windows.Automation.AutomationElement]
+          function Find-El($root, $prop, $value, $sec) {
+            $cond = New-Object System.Windows.Automation.PropertyCondition($prop, $value)
+            $until = (Get-Date).AddSeconds($sec)
+            do {
+              try { $f = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond); if ($f) { return $f } } catch { }
+              Start-Sleep -Milliseconds 700
+            } while ((Get-Date) -lt $until)
+            return $null
+          }
+          function Click-El($el) {
+            try { $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); return 'invoked' } catch { }
+            $r = $el.Current.BoundingRectangle
+            [Mouse]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
+            return 'clicked'
+          }
+          $bridgeBefore = @(Get-Content "$bd\bridge.log").Count
+          if ($w) {
+            try {
+              $win = $AE::FromHandle($w.MainWindowHandle)
+              $cont = Find-El $win ($AE::NameProperty) 'Continue' 30
+              if ($cont) { "Continue: $(Click-El $cont)"; Start-Sleep 15 } else { 'no Continue button found' }
+              [void][Win2]::SetForegroundWindow($w.MainWindowHandle)
+              Shot 'claude-agentsii-2'
+              $box = Find-El $win ($AE::ControlTypeProperty) ([System.Windows.Automation.ControlType]::Edit) 30
+              if ($box) {
+                "message box: $($box.Current.Name)"
+                [void][Win2]::SetForegroundWindow($w.MainWindowHandle)
+                try { $box.SetFocus() } catch { [void](Click-El $box) }
+                Start-Sleep 1
+                [System.Windows.Forms.SendKeys]::SendWait('Reply with exactly: OK')
+                Start-Sleep 1
+                [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+                'sent a message'
+                Start-Sleep 25
+              } else { 'no message box found' }
+              Shot 'claude-agentsii-chat'
+            } catch { "UI automation: $_" }
+          }
+          $fromApp = @(Get-Content "$bd\bridge.log" | Select-Object -Skip $bridgeBefore)
+          "---- bridge.log while Claude (agentsii) was open"; $fromApp
+          if (@($fromApp | Where-Object { $_ -match 'POST /v1/messages claude-sonnet-agentsii-\d+ -> \S+ : 200' }).Count -gt 0) { 'A message from Claude (agentsii) went through the bridge: OK' }
+          else { 'WARNING: no message from Claude (agentsii) reached the bridge' }
+
+          "---- Claude (agentsii) data"
+          Get-ChildItem "$bd\claude-data" -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
+          $logs = @(Get-ChildItem "$bd\claude-data" -Recurse -Filter main.log -ErrorAction SilentlyContinue)
+          foreach ($l in $logs) { "===== $($l.FullName)"; Get-Content $l.FullName -TotalCount 60; '...'; Get-Content $l.FullName -Tail 60; Copy-Item $l.FullName "diag\claude-agentsii-$($l.Directory.Parent.Name)-main.log" -ErrorAction SilentlyContinue }
+          foreach ($l in @(Get-ChildItem "$env:APPDATA\Claude", "$env:LOCALAPPDATA\Claude", "$env:LOCALAPPDATA\Claude-3p" -Recurse -Filter main.log -ErrorAction SilentlyContinue)) { Copy-Item $l.FullName "diag\users-claude-$($l.Directory.Parent.Name)-main.log" -ErrorAction SilentlyContinue }
+          $proto = (Get-ItemProperty 'HKCU:\Software\Classes\claude\shell\open\command' -ErrorAction SilentlyContinue).'(default)'
+          "claude:// opens: $proto"
+          "Run entries:"; Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' | Out-String
+          if ($mine.Count -eq 0) { throw 'Claude (agentsii) is not running' }
+          if ($theirs.Count -eq 0) { throw "the user's own Claude closed when Claude (agentsii) started" }
+          if ($logs.Count -eq 0) { throw 'Claude (agentsii) wrote no log in its own data folder' }
+          if ($proto -like '*\agentsii\*') { throw 'Claude (agentsii) took the claude:// links' }
+          if (Test-Path "$env:LOCALAPPDATA\Claude-3p\configLibrary\$eid.json") { throw "agentsii configuration in the user's own Claude folder" }
+          if ((Get-Content "$bd\claude-data\Local\Claude-3p\configLibrary\$eid.json" -Raw -ErrorAction SilentlyContinue) -match 'sk-test-123') { 'note: the key is not encrypted yet' } else { 'the app encrypted the key in its configuration' }
+          "Claude (agentsii) next to the user's own Claude: OK"
+          Get-Process claude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$bd\*" -or $_.Path -like "$orig\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep 3
+
+      - name: Claude Code switch, sign-in entry guard and removal
+        if: always()
+        shell: powershell
+        run: |
+          $h = Join-Path $env:RUNNER_TEMP 'home-claude'
+          $env:USERPROFILE = $h; $env:HOME = $h
+          $env:MOHA_BASE_URL = 'http://127.0.0.1:18080/v1'
+          $exe = (Resolve-Path dist\agentsii-Claude-Setup.exe).Path
+          $bd = Join-Path $env:LOCALAPPDATA 'agentsii'
+          $eid = '7a3c9e52-1f4b-4d8a-b6e0-2c5d8f1a9e37'
+          $clib = "$bd\claude-data\Local\Claude-3p\configLibrary"
+          $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $usersRun = '"C:\Users\someone\AppData\Local\AnthropicClaude\claude.exe" --startup'
+          # Start-Process -Wait would also wait for every process started from it (Windows PowerShell waits for the whole
+          # job), such as the Claude window that --open-claude opens. Wait for the process itself, with a time limit.
+          function Run-Exe($file, $argStr) {
+            $p = Start-Process $file -ArgumentList $argStr -PassThru
+            $null = $p.Handle   # keeps the handle, so the exit code can be read after the exit
+            if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; throw "timed out: $file $argStr" }
+            return $p
+          }
+
+          # ---- "Claude Code: use my Claude account" and back to agentsii (no key needed); the Claude apps stay as they are ----
+          $p = Run-Exe $exe '--use-claude-account'
+          $j = Get-Content "$h\.claude\settings.json" -Raw | ConvertFrom-Json
+          if ($j.env.ANTHROPIC_BASE_URL -or $j.env.ANTHROPIC_AUTH_TOKEN -or $j.modelPicker -or $j.model) { throw 'account: agentsii still in settings.json' }
+          if ($j.env.ANTHROPIC_API_KEY -ne 'sk-ant-old' -or $j.env.MY_VAR -ne 'keep' -or $j.theme -ne 'dark' -or -not $j.permissions) { throw 'account: original settings not back' }
+          if (-not (Test-Path "$h\.claude\settings.agentsii.json")) { throw 'account: agentsii values not kept' }
+          if ((Get-Content "$clib\_meta.json" -Raw | ConvertFrom-Json).appliedId -ne $eid) { throw 'account: Claude (agentsii) changed' }
+          $p = Run-Exe $exe '--use-agentsii'
+          if ($p.ExitCode -ne 0) { throw "--use-agentsii exit $($p.ExitCode)" }
+          $j = Get-Content "$h\.claude\settings.json" -Raw | ConvertFrom-Json
+          if ($j.env.ANTHROPIC_BASE_URL -ne 'http://127.0.0.1:18080' -or $j.env.ANTHROPIC_AUTH_TOKEN -ne 'sk-test-123' -or $j.model -ne 'deepseek-v4.1-flash-fast' -or $j.env.ANTHROPIC_API_KEY) { throw 'agentsii: settings.json not switched back' }
+          if ($j.env.MY_VAR -ne 'keep' -or $j.theme -ne 'dark' -or @($j.modelPicker.options).Count -ne 4) { throw 'agentsii: settings lost' }
+          if ((Invoke-RestMethod http://127.0.0.1:18181/agentsii/health).ok -ne $true) { throw 'agentsii: bridge not running' }
+          'Claude Code switch to the Claude account and back: OK'
+
+          # ---- if "start at sign-in" is turned on inside Claude (agentsii), the user's own entry comes back ----
+          Set-ItemProperty $runKey -Name 'Claude' -Value "`"$bd\claude.exe`" --startup"
+          $null = Run-Exe "$bd\agentsii-bridge.exe" '--bridge'   # the bridge at sign-in (already running: it only checks)
+          if ((Get-ItemProperty $runKey).Claude -ne $usersRun) { throw "the user's Claude sign-in entry was not put back: $((Get-ItemProperty $runKey).Claude)" }
+          'Start-at-sign-in entry guard: OK'
+
+          # ---- --remove-bridge removes Claude (agentsii) (app, data, shortcuts) and the bridge ----
+          $lnks = (Join-Path ([Environment]::GetFolderPath('Programs')) 'Claude (agentsii).lnk'), (Join-Path ([Environment]::GetFolderPath('DesktopDirectory', 'DoNotVerify')) 'Claude (agentsii).lnk')
+          $null = Run-Exe "$bd\agentsii-bridge.exe" '--open-claude'
+          Start-Sleep 20
+          "Claude (agentsii) running before removal: $(@(Get-Process claude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$bd\*" }).Count) process(es)"
+          $p = Run-Exe $exe '--remove-bridge'
+          Start-Sleep 1
+          if (Get-Process agentsii-bridge -ErrorAction SilentlyContinue) { throw 'bridge still running after --remove-bridge' }
+          if (Get-Process claude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$bd\*" }) { throw 'Claude (agentsii) still running after --remove-bridge' }
+          if ((Get-ItemProperty $runKey -ErrorAction SilentlyContinue).'agentsii Claude bridge') { throw 'Run entry still there' }
+          if ((Get-ItemProperty $runKey).Claude -ne $usersRun) { throw "the user's Claude sign-in entry changed by the removal" }
+          if (Test-Path $bd) { Get-ChildItem $bd -Recurse | Select-Object -First 20 FullName; throw 'agentsii folder still there' }
+          foreach ($l in $lnks) { if (Test-Path $l) { throw "shortcut still there: $l" } }
+          Remove-ItemProperty $runKey -Name 'Claude' -ErrorAction SilentlyContinue
+          'Removal of Claude (agentsii) and the bridge: OK'
+
 
       - name: Worker diagnostics
         if: always()
         shell: powershell
         run: |
-          $h = Join-Path $env:RUNNER_TEMP 'home1'
-          Get-ChildItem $h -Recurse -Force -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
-          Get-ChildItem ([IO.Path]::GetTempPath()) -Filter 'agentsii*' -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
-          foreach ($f in Get-ChildItem $h -Filter 'ev-*.jsonl' -ErrorAction SilentlyContinue) { "===== $($f.Name)"; Get-Content $f.FullName }
-          if (Test-Path "$env:RUNNER_TEMP\mock.log") { "===== mock.log"; Get-Content "$env:RUNNER_TEMP\mock.log" }
-          "===== processes"; Get-Process | Where-Object { $_.ProcessName -match 'agentsii|codex|node|npm' } | Select-Object Id, ProcessName, MainWindowTitle | Format-Table -AutoSize | Out-String -Width 300
           New-Item -ItemType Directory -Force diag | Out-Null
-          Copy-Item "$h\ev-*.jsonl" diag -ErrorAction SilentlyContinue
+          foreach ($hn in 'home1', 'home-claude') {
+            $h = Join-Path $env:RUNNER_TEMP $hn
+            "########## $hn"
+            Get-ChildItem $h -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '\\.claude\\(projects|shell-snapshots|statsig|todos)' } | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
+            foreach ($f in Get-ChildItem $h -Filter 'ev-*.jsonl' -ErrorAction SilentlyContinue) { "===== $($f.Name)"; Get-Content $f.FullName; Copy-Item $f.FullName "diag\$hn-$($f.Name)" -ErrorAction SilentlyContinue }
+          }
+          Get-ChildItem ([IO.Path]::GetTempPath()) -Filter 'agentsii*' -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
+          if (Test-Path "$env:RUNNER_TEMP\mock.log") { "===== mock.log"; Get-Content "$env:RUNNER_TEMP\mock.log"; Copy-Item "$env:RUNNER_TEMP\mock.log" diag -ErrorAction SilentlyContinue }
+          foreach ($f in 'bridge.json', 'bridge.log') { $bf = Join-Path $env:LOCALAPPDATA "agentsii\$f"; if (Test-Path $bf) { "===== $f"; Get-Content $bf } }
+          "===== processes"; Get-Process | Where-Object { $_.ProcessName -match 'agentsii|codex|claude|node|npm' } | Select-Object Id, ProcessName, MainWindowTitle | Format-Table -AutoSize | Out-String -Width 300
 
       - name: GUI launch + screenshots
         if: always()
@@ -174,8 +559,9 @@ jobs:
             [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT r, int size);
           }
           '@
-          $exe = (Resolve-Path dist\agentsii-Codex-Setup.exe).Path
           New-Item -ItemType Directory -Force shots | Out-Null
+          foreach ($build in @(@{ Exe = 'agentsii-Codex-Setup.exe'; Tag = '' }, @{ Exe = 'agentsii-Claude-Setup.exe'; Tag = 'claude-' })) {
+          $exe = (Resolve-Path "dist\$($build.Exe)").Path
           foreach ($page in 'key','models','progress','done') {
             $env:AGENTSII_SCREENSHOT_PAGE = $page
             $p = Start-Process $exe -PassThru
@@ -188,7 +574,7 @@ jobs:
             $full = New-Object System.Drawing.Bitmap $b.Width, $b.Height
             $g = [System.Drawing.Graphics]::FromImage($full)
             $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-            $full.Save("$PWD\shots\screen-$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
+            $full.Save("$PWD\shots\screen-$($build.Tag)$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
             if ($hwnd -ne [IntPtr]::Zero) {
               $r = New-Object WinCap+RECT
               if ([WinCap]::DwmGetWindowAttribute($hwnd, 9, [ref]$r, 16) -ne 0) { [void][WinCap]::GetWindowRect($hwnd, [ref]$r) }
@@ -198,39 +584,44 @@ jobs:
                 $x0 = [Math]::Max(0, $r.L); $y0 = [Math]::Max(0, $r.T)
                 $cw = [Math]::Min($r.R, $full.Width) - $x0; $ch = [Math]::Min($r.B, $full.Height) - $y0
                 $crop = $full.Clone((New-Object System.Drawing.Rectangle $x0, $y0, $cw, $ch), $full.PixelFormat)
-                $crop.Save("$PWD\shots\app-$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
+                $crop.Save("$PWD\shots\app-$($build.Tag)$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
                 # PrintWindow render (works even if covered)
                 $pw = New-Object System.Drawing.Bitmap $w, $hh
                 $pg = [System.Drawing.Graphics]::FromImage($pw)
                 $hdc = $pg.GetHdc()
                 [void][WinCap]::PrintWindow($hwnd, $hdc, 2)
                 $pg.ReleaseHdc($hdc)
-                $pw.Save("$PWD\shots\pw-$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
+                $pw.Save("$PWD\shots\pw-$($build.Tag)$page.png", [System.Drawing.Imaging.ImageFormat]::Png)
               }
             }
             Stop-Process -Id $p.Id -Force
             Start-Sleep 1
+          }
           }
           Get-ChildItem shots
 
       - name: SHA-256 checksum
         shell: powershell
         run: |
-          $h = (Get-FileHash dist\agentsii-Codex-Setup.exe -Algorithm SHA256).Hash.ToLower()
-          [IO.File]::WriteAllText((Join-Path (Get-Location) 'dist\SHA256SUMS.txt'), "$h  agentsii-Codex-Setup.exe`n", (New-Object Text.UTF8Encoding $false))
+          $lines = foreach ($name in 'agentsii-Codex-Setup.exe', 'agentsii-Claude-Setup.exe') { "$((Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower())  $name" }
+          [IO.File]::WriteAllText((Join-Path (Get-Location) 'dist\SHA256SUMS.txt'), (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
           Get-Content dist\SHA256SUMS.txt
 
       - name: Build provenance attestation (free for public repos)
         uses: actions/attest@v4
         with:
-          subject-path: dist/agentsii-Codex-Setup.exe
+          subject-path: |
+            dist/agentsii-Codex-Setup.exe
+            dist/agentsii-Claude-Setup.exe
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: agentsii-Codex-Setup-windows
+          name: agentsii-Setup-windows
           path: |
             dist/agentsii-Codex-Setup.exe
+            dist/agentsii-Claude-Setup.exe
             dist/SHA256SUMS.txt
             shots/*.png
+            diag/*
             diag/*

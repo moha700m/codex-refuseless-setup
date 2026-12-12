@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="2.1.0.0" processorArchitecture="*" name="agentsii.CodexSetup" type="win32"/>
-  <description>agentsii Codex Setup - connects the Codex app to Refuseless</description>
+  <assemblyIdentity version="2.2.0.0" processorArchitecture="*" name="agentsii.Setup" type="win32"/>
+  <description>agentsii Setup - connects Codex or Claude to agentsii</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
