@@ -47,13 +47,14 @@ namespace Agentsii
         public static string ExePath { get { return Path.Combine(AppDir, "claude.exe"); } }
         static string SourceFile { get { return Path.Combine(AppDir, "agentsii-source.json"); } }
         static string RunBackupFile { get { return Path.Combine(Bridge.Dir, "claude-run-value.txt"); } }
-        public static string StartMenuShortcut
+        public static string StartMenuShortcut { get { return Shortcut(Environment.SpecialFolder.Programs); } }
+        public static string DesktopShortcut { get { return Shortcut(Environment.SpecialFolder.DesktopDirectory); } }
+
+        // The shell's folder even when it does not exist yet (GetFolderPath returns "" then); null if there is none.
+        static string Shortcut(Environment.SpecialFolder folder)
         {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), AppName + ".lnk"); }
-        }
-        public static string DesktopShortcut
-        {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), AppName + ".lnk"); }
+            var dir = Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify);
+            return string.IsNullOrEmpty(dir) ? null : Path.Combine(dir, AppName + ".lnk");
         }
 
         public static bool Installed { get { return File.Exists(ExePath); } }
@@ -715,6 +716,7 @@ namespace Agentsii
             if (!File.Exists(Bridge.ExePath)) { Engine.Log("warn", "No shortcuts: " + Bridge.ExePath + " is missing."); return made; }
             foreach (var lnk in new[] { StartMenuShortcut, DesktopShortcut })
             {
+                if (lnk == null) continue;
                 try
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(lnk));
