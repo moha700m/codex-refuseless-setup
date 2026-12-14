@@ -129,6 +129,11 @@ jobs:
             return $p
           }
 
+          # the user's own Codex settings from before: setup keeps a copy, "Restore the original Codex" puts it back
+          New-Item -ItemType Directory -Force $env:CODEX_HOME | Out-Null
+          $mine = "# my own Codex settings`r`nmodel = `"gpt-5.2-codex`"`r`napproval_policy = `"on-request`"`r`n`r`n[projects.'D:\work']`r`ntrust_level = `"trusted`"`r`n"
+          [IO.File]::WriteAllText("$env:CODEX_HOME\config.toml", $mine)
+
           $env:MOHA_SETUP_KEY = 'sk-test-123'
           $p = Run-Worker "--worker fetch --events `"$h\ev-fetch.jsonl`"" 120 'fetch' "$h\ev-fetch.jsonl"
           "fetch exit: $($p.ExitCode)"
@@ -160,6 +165,46 @@ jobs:
           if ($last -notmatch '"ok":true') { throw "setup result not ok: $last" }
           if ($last -notmatch '"tested":true') { throw "setup tests did not pass: $last" }
           'setup worker: OK'
+
+          # ---- "Restore the original Codex" (--restore-codex): the user's own settings back, agentsii gone ----
+          function Restore-Codex {
+            $rp = Start-Process $exe -ArgumentList '--restore-codex' -PassThru
+            $null = $rp.Handle   # keeps the handle, so the exit code can be read after the exit
+            if (-not $rp.WaitForExit(60000)) { Stop-Process -Id $rp.Id -Force; throw '--restore-codex timed out' }
+            "restore exit: $($rp.ExitCode)"
+            if ($rp.ExitCode -ne 0) { throw "--restore-codex exit $($rp.ExitCode)" }
+          }
+          $bak = "$env:CODEX_HOME\config.before-agentsii.toml"
+          if (-not (Test-Path $bak) -or [IO.File]::ReadAllText($bak) -ne $mine) { throw "setup did not keep a copy of the user's own config.toml" }
+          '{"tokens":{"id_token":"user"}}' | Set-Content -Encoding ascii "$env:CODEX_HOME\auth.json"   # the user's Codex sign-in
+          # leftovers of older or hand-made setups, for this user
+          [Environment]::SetEnvironmentVariable('MOHA_API_KEY', 'sk-test-123', 'User')
+          [Environment]::SetEnvironmentVariable('OPENAI_BASE_URL', 'https://api.refuseless.com/v1', 'User')
+          [Environment]::SetEnvironmentVariable('OPENAI_API_KEY', 'sk-test-123', 'User')
+          Restore-Codex
+          "---- the Codex folder after restore"; Get-ChildItem $env:CODEX_HOME -Force | Select-Object Name, Length | Format-Table -AutoSize | Out-String
+          if ([IO.File]::ReadAllText("$env:CODEX_HOME\config.toml") -ne $mine) { throw "config.toml is not the user's own file again" }
+          if (Test-Path $bak) { throw 'the copy is still there' }
+          foreach ($f in 'moha.key', 'moha_models.json', 'moha-setup-result.json') { if (Test-Path "$env:CODEX_HOME\$f") { throw "$f still there" } }
+          if (@(Get-ChildItem $env:CODEX_HOME -Filter *.config.toml).Count -ne 0) { throw 'per-model profiles still there' }
+          if (-not (Test-Path "$env:CODEX_HOME\auth.json")) { throw 'the Codex sign-in was removed' }
+          foreach ($v in 'MOHA_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_API_KEY') { if ([Environment]::GetEnvironmentVariable($v, 'User')) { throw "$v is still set" } }
+          'Restore the original Codex (the copy from before setup): OK'
+
+          # ---- an older version wrote config.toml without a copy, and Codex trusted a folder since; a real OpenAI key stays ----
+          $older = "# Written by codex-refuseless-setup 1.0.1 -- Codex on Refuseless (provider moha)`nmodel_provider = `"moha`"`nmodel = `"glm-5.3-abliterated`"`nmodel_catalog_json = `"$($env:CODEX_HOME.Replace('\','\\'))\\moha_models.json`"`n`n[model_providers.moha]`nname = `"Refuseless`"`nbase_url = `"https://api.refuseless.com/v1`"`n`n[projects.'D:\work']`ntrust_level = `"trusted`"`n"
+          [IO.File]::WriteAllText("$env:CODEX_HOME\config.toml", $older)
+          'sk-test-123' | Set-Content -Encoding ascii "$env:CODEX_HOME\moha.key"
+          "# moha-profile (codex-refuseless-setup)`nmodel_provider = `"moha`"`n" | Set-Content -Encoding ascii "$env:CODEX_HOME\glm.config.toml"
+          [Environment]::SetEnvironmentVariable('OPENAI_API_KEY', 'sk-openai-real-key', 'User')
+          Restore-Codex
+          $after = [IO.File]::ReadAllText("$env:CODEX_HOME\config.toml")
+          "---- config.toml after restore (older setup)"; $after
+          if ($after -match 'moha|model_provider|refuseless|Written by' -or $after -notmatch "\[projects\.'D:\\work'\]" -or $after -notmatch 'trust_level = "trusted"') { throw 'the older config.toml was not cleaned as expected' }
+          if ((Test-Path "$env:CODEX_HOME\moha.key") -or (Test-Path "$env:CODEX_HOME\glm.config.toml")) { throw 'older agentsii files still there' }
+          if ([Environment]::GetEnvironmentVariable('OPENAI_API_KEY', 'User') -ne 'sk-openai-real-key') { throw "the user's own OpenAI key was removed" }
+          [Environment]::SetEnvironmentVariable('OPENAI_API_KEY', $null, 'User')
+          'Restore the original Codex (older setup, no copy): OK'
 
       - name: Headless worker test (fetch + setup) against mock -- Claude build
         shell: powershell
@@ -562,6 +607,9 @@ jobs:
           New-Item -ItemType Directory -Force shots | Out-Null
           foreach ($build in @(@{ Exe = 'agentsii-Codex-Setup.exe'; Tag = '' }, @{ Exe = 'agentsii-Claude-Setup.exe'; Tag = 'claude-' })) {
           $exe = (Resolve-Path "dist\$($build.Exe)").Path
+          # Codex with agentsii in it: the first page offers "Restore the original Codex"
+          if ($build.Tag -eq '') { $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'codex-shot'; New-Item -ItemType Directory -Force $env:CODEX_HOME | Out-Null; '{}' | Set-Content -Encoding ascii "$env:CODEX_HOME\moha_models.json" }
+          else { Remove-Item Env:\CODEX_HOME -ErrorAction SilentlyContinue }
           foreach ($page in 'key','models','progress','done') {
             $env:AGENTSII_SCREENSHOT_PAGE = $page
             $p = Start-Process $exe -PassThru
@@ -599,6 +647,76 @@ jobs:
           }
           }
           Get-ChildItem shots
+
+      - name: Restore the original Codex -- from the window
+        if: always()
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
+          New-Item -ItemType Directory -Force shots | Out-Null
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("$PWD\shots\$name.png", [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose(); $bmp.Dispose()
+          }
+          $AE = [System.Windows.Automation.AutomationElement]
+          $TS = [System.Windows.Automation.TreeScope]
+          function Wait-El($root, $scope, $cond, $sec) {
+            $until = (Get-Date).AddSeconds($sec)
+            do { try { $f = $root.FindFirst($scope, $cond); if ($f) { return $f } } catch { }; Start-Sleep -Milliseconds 500 } while ((Get-Date) -lt $until)
+            return $null
+          }
+          function By-Name($n) { New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $n) }
+          function Texts($el) { (@($el.FindAll($TS::Descendants, (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text))) | ForEach-Object { $_.Current.Name }) -join ' ') }
+          # a message box of the app whose text matches
+          function Wait-Box($procId, $pattern, $sec) {
+            $c = New-Object System.Windows.Automation.AndCondition((New-Object System.Windows.Automation.PropertyCondition($AE::ProcessIdProperty, $procId)), (New-Object System.Windows.Automation.PropertyCondition($AE::ClassNameProperty, '#32770')))
+            $until = (Get-Date).AddSeconds($sec)
+            do { try { $d = $AE::RootElement.FindFirst($TS::Children, $c); if ($d -and (Texts $d) -match $pattern) { return $d } } catch { }; Start-Sleep -Milliseconds 700 } while ((Get-Date) -lt $until)
+            return $null
+          }
+          function Press($el) { $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+
+          # Codex with agentsii set up, and the user's own settings kept from before
+          $ch = Join-Path $env:RUNNER_TEMP 'codex-ui'
+          New-Item -ItemType Directory -Force $ch | Out-Null
+          $env:CODEX_HOME = $ch
+          $mine = "model = `"gpt-5.2-codex`"`r`n"
+          [IO.File]::WriteAllText("$ch\config.before-agentsii.toml", $mine)
+          [IO.File]::WriteAllText("$ch\config.toml", "# Written by agentsii Codex Setup 2.3.0 -- Codex on agentsii (provider moha)`nmodel_provider = `"moha`"`nmodel = `"glm-5.3-abliterated`"`n`n[model_providers.moha]`nname = `"agentsii`"`n")
+          [IO.File]::WriteAllText("$ch\moha.key", 'sk-test-ui-0000')
+          [IO.File]::WriteAllText("$ch\moha_models.json", '{}')
+
+          $p = Start-Process (Resolve-Path dist\agentsii-Codex-Setup.exe).Path -PassThru
+          Start-Sleep 6
+          $p.Refresh()
+          $win = $AE::FromHandle($p.MainWindowHandle)
+          $btn = Wait-El $win $TS::Descendants (By-Name 'Restore the original Codex') 20
+          Shot 'codex-restore-1'
+          if (-not $btn) { Stop-Process -Id $p.Id -Force; throw 'no "Restore the original Codex" link on the first page' }
+          Press $btn
+          $q = Wait-Box $p.Id 'Restore the original Codex\?' 15
+          if (-not $q) { Shot 'codex-restore-x'; Stop-Process -Id $p.Id -Force; throw 'no question before restoring' }
+          "question: $(Texts $q)"
+          Shot 'codex-restore-2'
+          Press (Wait-El $q $TS::Descendants (By-Name 'Yes') 5)
+          $done = Wait-Box $p.Id 'Done|partly|already' 30
+          if (-not $done) { Shot 'codex-restore-x'; Stop-Process -Id $p.Id -Force; throw 'no message after restoring' }
+          "result: $(Texts $done)"
+          Shot 'codex-restore-3'
+          Press (Wait-El $done $TS::Descendants (By-Name 'OK') 5)
+          Start-Sleep 2
+          $still = Wait-El $win $TS::Descendants (By-Name 'Restore the original Codex') 2
+          Shot 'codex-restore-4'
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          "---- $ch"; Get-ChildItem $ch -Force | Select-Object Name, Length | Format-Table -AutoSize | Out-String
+          if ([IO.File]::ReadAllText("$ch\config.toml") -ne $mine) { throw "config.toml is not the user's own file again" }
+          if ((Test-Path "$ch\moha.key") -or (Test-Path "$ch\moha_models.json") -or (Test-Path "$ch\config.before-agentsii.toml")) { throw 'agentsii files still there' }
+          if ($still) { throw 'the link is still shown after restoring' }
+          'Restore the original Codex from the window: OK'
 
       - name: SHA-256 checksum
         shell: powershell

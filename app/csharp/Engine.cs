@@ -1,4 +1,4 @@
-// agentsii Codex / Claude Setup 2.2.0 -- engine (setup logic). Plain C# compiled with the .NET Framework compiler.
+// agentsii Codex / Claude Setup 2.3.0 -- engine (setup logic). Plain C# compiled with the .NET Framework compiler.
 // Ported from the PowerShell version (2.0.1). The API key is never logged.
 // Default build: Codex on Refuseless (key in ~/.codex/moha.key).
 // /define:CLAUDE build: Claude Code (and a Claude Desktop import file) on Refuseless (key in ~/.claude/settings.json).
@@ -20,7 +20,7 @@ namespace Agentsii
 {
     public static class AppInfo
     {
-        public const string Version = "2.2.0";
+        public const string Version = "2.3.0";
     }
 
     // What this build sets up. The Codex build is unchanged; the Claude build (/define:CLAUDE) targets Claude Code.
@@ -1165,6 +1165,7 @@ namespace Agentsii
                 ""
             };
             var cfgFile = Path.Combine(home, "config.toml");
+            BackUpCodexConfig(cfgFile);
             WriteUtf8NoBom(cfgFile, string.Join("\n", lines));
 
             // replace old per-model profile files that this tool wrote earlier
@@ -1195,6 +1196,452 @@ namespace Agentsii
             result["models"] = profiles;
             WriteUtf8NoBom(Path.Combine(home, "moha-setup-result.json"), Json.Pretty(result));
             return new WriteResult { Config = cfgFile, Key = keyFile, Catalog = catalogFile };
+        }
+
+        // ---------- "Restore the original Codex" ----------
+        // Setup keeps the user's own config.toml as config.before-agentsii.toml before it writes its own, and
+        // RestoreCodex puts that copy back. Older versions of this setup kept no copy: then only the agentsii parts
+        // are taken out of config.toml. Codex itself, Node.js, the user's Codex sign-in (auth.json) and chats stay.
+
+        public const string CodexBackupName = "config.before-agentsii.toml";
+        static readonly string[] CodexOwnFiles = { "moha.key", "moha_models.json", "moha-setup-result.json" };
+
+        // A config.toml written by this setup (any version), or one that uses its provider.
+        public static bool IsOurCodexConfig(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            foreach (var raw in text.Split('\n'))
+            {
+                var l = raw.Trim();
+                if (l.StartsWith("# Written by agentsii") || l.StartsWith("# Written by codex-refuseless-setup")) return true;
+                if (Regex.IsMatch(l, @"^\[\s*model_providers\s*\.\s*(moha|""moha""|'moha')\s*[\].]")) return true;
+                if (Regex.IsMatch(l, @"^model_provider\s*=\s*(""moha""|'moha')")) return true;
+            }
+            return false;
+        }
+
+        // Before setup writes config.toml: the user's own file is kept, the newest one wins. A file this setup wrote
+        // is never kept, so the copy always holds the settings from before agentsii.
+        static void BackUpCodexConfig(string cfgFile)
+        {
+            try
+            {
+                if (!File.Exists(cfgFile) || IsOurCodexConfig(File.ReadAllText(cfgFile))) return;
+                File.Copy(cfgFile, Path.Combine(Path.GetDirectoryName(cfgFile), CodexBackupName), true);
+                Log("info", "Kept your own Codex settings as " + CodexBackupName + ". \"Restore the original Codex\" puts them back.");
+            }
+            catch (Exception e) { Log("warn", "Could not keep a copy of your Codex settings: " + e.Message); }
+        }
+
+        static List<string> OurProfileFiles(string home)
+        {
+            var res = new List<string>();
+            if (!Directory.Exists(home)) return res;
+            foreach (var f in Directory.GetFiles(home, "*.config.toml"))
+            {
+                try
+                {
+                    string first;
+                    using (var sr = new StreamReader(f)) first = sr.ReadLine();
+                    if (first != null && first.StartsWith("# moha-profile")) res.Add(f);
+                }
+                catch { }
+            }
+            return res;
+        }
+
+        // Environment variables that older or hand-made setups used for this provider (Windows, this user and all users).
+        static bool PointsToProvider(string v)
+        {
+            if (string.IsNullOrEmpty(v)) return false;
+            if (v.IndexOf("refuseless", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            try { var h = new Uri(BaseUrl).Host; return h.Length > 0 && v.IndexOf(h, StringComparison.OrdinalIgnoreCase) >= 0; } catch { return false; }
+        }
+
+        static readonly EnvironmentVariableTarget[] EnvScopes = { EnvironmentVariableTarget.User, EnvironmentVariableTarget.Machine };
+
+        static string EnvAt(string name, EnvironmentVariableTarget scope)
+        {
+            try { return Environment.GetEnvironmentVariable(name, scope) ?? ""; } catch { return ""; }
+        }
+
+        // Is any part of agentsii in Codex? (The setup window then offers "Restore the original Codex".)
+        public static bool CodexHasAgentsii()
+        {
+            var home = CodexDir;
+            try
+            {
+                foreach (var n in CodexOwnFiles) if (File.Exists(Path.Combine(home, n))) return true;
+                var cfg = Path.Combine(home, "config.toml");
+                if (File.Exists(cfg) && IsOurCodexConfig(File.ReadAllText(cfg))) return true;
+                if (OurProfileFiles(home).Count > 0) return true;
+            }
+            catch { }
+            if (IsWin)
+                foreach (var sc in EnvScopes)
+                    if (EnvAt("MOHA_API_KEY", sc).Length > 0 || PointsToProvider(EnvAt("OPENAI_BASE_URL", sc)) || PointsToProvider(EnvAt("OPENAI_API_BASE", sc))) return true;
+            return false;
+        }
+
+        public class RestoreResult
+        {
+            public bool Ok = true;
+            public string Config = "none";  // restored | cleaned | removed | kept | none
+            public List<string> Done = new List<string>();
+            public List<string> Problems = new List<string>();
+        }
+
+        public static RestoreResult RestoreCodex()
+        {
+            var r = new RestoreResult();
+            var home = CodexDir;
+            var keys = new List<string>();  // the saved key, to recognise it in OPENAI_API_KEY
+            Log("info", "Restoring the original Codex in " + home);
+
+            // 1. config.toml: the user's own copy from before setup, or the file without the agentsii parts
+            var cfg = Path.Combine(home, "config.toml");
+            var backup = Path.Combine(home, CodexBackupName);
+            try
+            {
+                string text = File.Exists(cfg) ? File.ReadAllText(cfg) : null;
+                bool ours = text != null && IsOurCodexConfig(text);
+                if (File.Exists(backup) && (text == null || ours))
+                {
+                    File.Copy(backup, cfg, true);
+                    File.Delete(backup);
+                    r.Config = "restored";
+                    Done(r, "Put back your own Codex settings (config.toml from before setup).");
+                }
+                else if (ours)
+                {
+                    var rest = WithoutAgentsii(text);
+                    if (HasTomlContent(rest))
+                    {
+                        WriteUtf8NoBom(cfg, rest);
+                        r.Config = "cleaned";
+                        Done(r, "Took agentsii out of config.toml. Your other Codex settings stay.");
+                    }
+                    else
+                    {
+                        File.Delete(cfg);
+                        r.Config = "removed";
+                        Done(r, "Removed the agentsii settings file (config.toml). Codex uses its normal settings.");
+                    }
+                }
+                else if (text != null)
+                {
+                    r.Config = "kept";
+                    Log("info", "config.toml does not use agentsii: left as it is.");
+                }
+            }
+            catch (Exception e) { Problem(r, "Could not restore config.toml: " + e.Message + " Close the Codex app and try again."); }
+
+            // 2. the key, the model list, the setup note and the per-model profiles
+            try
+            {
+                var kf = Path.Combine(home, "moha.key");
+                if (File.Exists(kf)) { var k = File.ReadAllText(kf).Trim(); if (k.Length > 0) { AddSecret(k); keys.Add(k); } }
+            }
+            catch { }
+            var gone = new List<string>();
+            foreach (var n in CodexOwnFiles) gone.Add(Path.Combine(home, n));
+            gone.AddRange(OurProfileFiles(home));
+            int removedFiles = 0;
+            foreach (var f in gone)
+            {
+                if (!File.Exists(f)) continue;
+                try { File.Delete(f); removedFiles++; }
+                catch (Exception e) { Problem(r, "Could not delete " + Path.GetFileName(f) + ": " + e.Message); }
+            }
+            if (removedFiles > 0) Done(r, "Deleted " + removedFiles + " agentsii file(s) from the Codex folder: the saved API key, the model list and the per-model settings.");
+
+            // 3. environment variables that point Codex at this provider (older or hand-made setups)
+            if (IsWin)
+            {
+                foreach (var sc in EnvScopes)
+                {
+                    var moha = EnvAt("MOHA_API_KEY", sc).Trim();
+                    if (moha.Length > 0) { AddSecret(moha); keys.Add(moha); }
+                }
+                foreach (var sc in EnvScopes)
+                {
+                    var b1 = EnvAt("OPENAI_BASE_URL", sc);
+                    var b2 = EnvAt("OPENAI_API_BASE", sc);
+                    var ok = EnvAt("OPENAI_API_KEY", sc).Trim();
+                    bool toProvider = PointsToProvider(b1) || PointsToProvider(b2);
+                    if (EnvAt("MOHA_API_KEY", sc).Length > 0) RemoveEnv(r, "MOHA_API_KEY", sc);
+                    if (PointsToProvider(b1)) RemoveEnv(r, "OPENAI_BASE_URL", sc);
+                    if (PointsToProvider(b2)) RemoveEnv(r, "OPENAI_API_BASE", sc);
+                    if (ok.Length > 0 && (toProvider || keys.Contains(ok))) RemoveEnv(r, "OPENAI_API_KEY", sc);
+                }
+            }
+
+            if (r.Done.Count == 0 && r.Problems.Count == 0) Log("ok", "There was no agentsii in Codex. Nothing to restore.");
+            else if (r.Ok) Log("ok", "Codex is back to its original settings.");
+            return r;
+        }
+
+        static void Done(RestoreResult r, string msg) { r.Done.Add(msg); Log("ok", msg); }
+        static void Problem(RestoreResult r, string msg) { r.Ok = false; msg = ProtectText(msg); r.Problems.Add(msg); Log("warn", msg); }
+
+        static void RemoveEnv(RestoreResult r, string name, EnvironmentVariableTarget scope)
+        {
+            bool all = scope == EnvironmentVariableTarget.Machine;
+            try
+            {
+                Environment.SetEnvironmentVariable(name, null, scope);
+                Done(r, "Removed the " + name + " environment variable" + (all ? " (all users)." : "."));
+            }
+            catch (Exception e)
+            {
+                Problem(r, "Could not remove the " + name + " environment variable" + (all ? " for all users" : "") + " (" + e.Message.TrimEnd('.') + ")." +
+                    (all ? " Run this app as administrator to remove it." : ""));
+            }
+        }
+
+        // ---------- config.toml without the agentsii parts ----------
+        // Takes out: this setup's header comments, the top-level keys that point Codex at the agentsii models
+        // (model_provider = "moha" with its model and reasoning level, and model_catalog_json for moha_models.json),
+        // the [model_providers.moha] tables and [profiles.*] tables that use that provider. Everything else, for
+        // example folders Codex was told to trust, stays as written. Values that span lines are kept whole.
+
+        class TomlItem
+        {
+            public int Kind;            // 0 blank or comment, 1 table header, 2 key = value
+            public int Start, End;      // line indexes, End included
+            public List<string> Path;   // header: table path; key = value: key path
+            public string Value = "";   // key = value on one line: the value, without a comment
+            public List<string> Table;  // key = value: the table it is in (empty: top level)
+        }
+
+        class TomlState { public string Ml; public int Depth; }
+
+        // Moves the state over one line: open multi-line strings and arrays carry on to the next line.
+        static void TomlScanLine(string line, TomlState st)
+        {
+            int i = 0, n = line.Length;
+            while (i < n)
+            {
+                if (st.Ml != null)
+                {
+                    int e = line.IndexOf(st.Ml, i, StringComparison.Ordinal);
+                    if (e < 0) return;
+                    if (st.Ml[0] == '"')
+                    {
+                        int bs = 0;
+                        for (int j = e - 1; j >= i && line[j] == '\\'; j--) bs++;
+                        if (bs % 2 == 1) { i = e + 1; continue; }
+                    }
+                    i = e + 3;
+                    while (i < n && line[i] == st.Ml[0]) i++;
+                    st.Ml = null;
+                    continue;
+                }
+                char c = line[i];
+                if (c == '#') return;
+                if (c == '"' || c == '\'')
+                {
+                    if (i + 2 < n && line[i + 1] == c && line[i + 2] == c) { st.Ml = new string(c, 3); i += 3; continue; }
+                    i++;
+                    while (i < n)
+                    {
+                        if (c == '"' && line[i] == '\\') { i += 2; continue; }
+                        if (line[i] == c) { i++; break; }
+                        i++;
+                    }
+                    continue;
+                }
+                if (c == '[') st.Depth++;
+                else if (c == ']' && st.Depth > 0) st.Depth--;
+                i++;
+            }
+        }
+
+        // Reads a dotted key ("a.'b c'.\"d\"") from s at i up to the stop character outside quotes.
+        static List<string> TomlKeyPath(string s, ref int i, char stop)
+        {
+            var parts = new List<string>();
+            var cur = new StringBuilder();
+            int n = s.Length;
+            while (i < n)
+            {
+                char c = s[i];
+                if (c == stop) break;
+                if (c == '"')
+                {
+                    i++;
+                    while (i < n && s[i] != '"')
+                    {
+                        if (s[i] == '\\' && i + 1 < n)
+                        {
+                            char x = s[i + 1];
+                            if (x == 'n') cur.Append('\n'); else if (x == 't') cur.Append('\t'); else if (x == 'u' || x == 'U') cur.Append('\\').Append(x); else cur.Append(x);
+                            i += 2;
+                            continue;
+                        }
+                        cur.Append(s[i]);
+                        i++;
+                    }
+                    i++;
+                    continue;
+                }
+                if (c == '\'')
+                {
+                    i++;
+                    while (i < n && s[i] != '\'') { cur.Append(s[i]); i++; }
+                    i++;
+                    continue;
+                }
+                if (c == '.') { parts.Add(cur.ToString().Trim()); cur.Length = 0; i++; continue; }
+                if (c == ' ' || c == '\t') { i++; continue; }
+                cur.Append(c);
+                i++;
+            }
+            parts.Add(cur.ToString().Trim());
+            return parts;
+        }
+
+        static List<TomlItem> TomlItems(string[] lines)
+        {
+            var items = new List<TomlItem>();
+            var st = new TomlState();
+            var table = new List<string>();
+            TomlItem open = null;
+            for (int li = 0; li < lines.Length; li++)
+            {
+                var line = lines[li];
+                if (open != null)
+                {
+                    TomlScanLine(line, st);
+                    open.End = li;
+                    if (st.Ml == null && st.Depth == 0) open = null;
+                    continue;
+                }
+                var t = line.Trim();
+                var it = new TomlItem { Start = li, End = li, Table = table };
+                if (t.Length == 0 || t.StartsWith("#")) { it.Kind = 0; items.Add(it); continue; }
+                if (t.StartsWith("["))
+                {
+                    int p = t.StartsWith("[[") ? 2 : 1;
+                    it.Kind = 1;
+                    it.Path = TomlKeyPath(t, ref p, ']');
+                    table = it.Path;
+                }
+                else
+                {
+                    int p = 0;
+                    it.Kind = 2;
+                    it.Path = TomlKeyPath(t, ref p, '=');
+                    if (p < t.Length) it.Value = TomlValueText(t.Substring(p + 1));
+                }
+                items.Add(it);
+                TomlScanLine(line, st);
+                if (st.Ml != null || st.Depth > 0) open = it;
+            }
+            return items;
+        }
+
+        // A value as written on its line, without a trailing comment (a # outside quotes).
+        static string TomlValueText(string v)
+        {
+            char q = '\0';
+            for (int i = 0; i < v.Length; i++)
+            {
+                char c = v[i];
+                if (q == '\0')
+                {
+                    if (c == '#') return v.Substring(0, i).Trim();
+                    if (c == '"' || c == '\'') q = c;
+                }
+                else if (q == '"' && c == '\\') i++;
+                else if (c == q) q = '\0';
+            }
+            return v.Trim();
+        }
+
+        static string TomlBareValue(string v)
+        {
+            v = (v ?? "").Trim();
+            if (v.Length >= 2 && (v[0] == '"' || v[0] == '\'') && v[v.Length - 1] == v[0]) return v.Substring(1, v.Length - 2);
+            return v;
+        }
+
+        static bool PathIs(List<string> p, params string[] want)
+        {
+            if (p == null || p.Count < want.Length) return false;
+            for (int i = 0; i < want.Length; i++) if (p[i] != want[i]) return false;
+            return true;
+        }
+
+        public static string WithoutAgentsii(string text)
+        {
+            var lines = (text ?? "").Replace("\r\n", "\n").Split('\n');
+            var items = TomlItems(lines);
+            var drop = new bool[items.Count];
+
+            bool providerIsOurs = false;
+            foreach (var it in items)
+                if (it.Kind == 2 && it.Table.Count == 0 && PathIs(it.Path, "model_provider") && it.Path.Count == 1 && TomlBareValue(it.Value) == ProviderId)
+                    providerIsOurs = true;
+
+            // tables: [model_providers.moha...], and [profiles.x] whose model_provider is ours
+            var dropTables = new HashSet<int>();
+            for (int a = 0; a < items.Count; a++)
+            {
+                if (items[a].Kind != 1) continue;
+                var p = items[a].Path;
+                bool ours = PathIs(p, "model_providers", ProviderId);
+                if (!ours && p.Count == 2 && p[0] == "profiles")
+                    for (int b = a + 1; b < items.Count && items[b].Kind != 1; b++)
+                        if (items[b].Kind == 2 && items[b].Path.Count == 1 && items[b].Path[0] == "model_provider" && TomlBareValue(items[b].Value) == ProviderId) ours = true;
+                if (ours) dropTables.Add(a);
+            }
+            bool inDropped = false;
+            for (int a = 0; a < items.Count; a++)
+            {
+                var it = items[a];
+                if (it.Kind == 1) inDropped = dropTables.Contains(a);
+                bool d = inDropped;
+                if (!d && it.Kind == 2 && it.Table.Count == 0 && it.Path.Count == 1)
+                {
+                    var k = it.Path[0];
+                    if (k == "model_provider" && TomlBareValue(it.Value) == ProviderId) d = true;
+                    else if (providerIsOurs && (k == "model" || k == "model_reasoning_effort")) d = true;
+                    else if (k == "model_catalog_json" && it.Value.IndexOf("moha_models.json", StringComparison.OrdinalIgnoreCase) >= 0) d = true;
+                }
+                if (!d && it.Kind == 0 && it.Table.Count == 0)
+                {
+                    var c = lines[it.Start].Trim();
+                    if (c.StartsWith("# Written by agentsii") || c.StartsWith("# Written by codex-refuseless-setup") ||
+                        c.StartsWith("# The API key is not in this file.") || c.StartsWith("# Switch models:")) d = true;
+                }
+                if (d) drop[a] = true;
+            }
+
+            // Blank lines between entries: none at the start or the end, one at most in a row. Lines inside a value
+            // that spans lines are kept exactly.
+            var kept = new List<string>();
+            int pendingBlank = 0;
+            for (int a = 0; a < items.Count; a++)
+            {
+                var it = items[a];
+                if (drop[a]) continue;
+                if (it.Kind == 0 && lines[it.Start].Trim().Length == 0) { if (kept.Count > 0) pendingBlank = 1; continue; }
+                if (pendingBlank > 0) { kept.Add(""); pendingBlank = 0; }
+                for (int l = it.Start; l <= it.End; l++) kept.Add(lines[l]);
+            }
+            return kept.Count == 0 ? "" : string.Join("\n", kept) + "\n";
+        }
+
+        // Anything left besides blank lines and comments?
+        static bool HasTomlContent(string text)
+        {
+            foreach (var l in (text ?? "").Split('\n'))
+            {
+                var t = l.Trim();
+                if (t.Length > 0 && !t.StartsWith("#")) return true;
+            }
+            return false;
         }
 
         // ---------- real Codex test ----------

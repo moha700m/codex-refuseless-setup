@@ -1,4 +1,4 @@
-// agentsii Codex / Claude Setup 2.2.0 -- entry point (GUI, or headless "--worker" mode used by the GUI and by tests)
+// agentsii Codex / Claude Setup 2.3.0 -- entry point (GUI, or headless "--worker" mode used by the GUI and by tests)
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -55,6 +55,8 @@ namespace Agentsii
             // Claude Code: back to the user's Claude account, or back to agentsii (no key needed).
             if (args.Contains("--use-claude-account")) { Engine.SwitchClaude(false); return 0; }
             if (args.Contains("--use-agentsii")) { var sr = Engine.SwitchClaude(true); return sr.Code ? 0 : 1; }
+            // Codex: take agentsii out and give Codex back the settings it had before setup.
+            if (!Brand.Claude && args.Contains("--restore-codex")) { var rr = Engine.RestoreCodex(); return rr.Ok ? 0 : 1; }
             string mode = ArgValue(args, "--worker");
             if (mode == null) mode = Environment.GetEnvironmentVariable("AGENTSII_WORKER");
             if (!string.IsNullOrEmpty(mode))
@@ -214,7 +216,7 @@ namespace Agentsii
             U<Button>("BtnDone").Click += (s, e) => Window.Close();
             U<Button>("BtnRetry").Click += (s, e) => { ShowPage("PageKey"); ClearKeyError(); };
             U<Button>("BtnDesktop").Click += (s, e) => { if (copyReady) OpenCopy(); else ShowDesktopFile(); };
-            U<Button>("BtnSwitch").Click += (s, e) => DoSwitch();
+            U<Button>("BtnSwitch").Click += (s, e) => { if (Brand.Claude) DoSwitch(); else DoRestore(); };
             RefreshSwitch();
 
             Window.Closing += (s, e) =>
@@ -313,7 +315,16 @@ namespace Agentsii
         {
             var b = U<Button>("BtnSwitch");
             switchState = null;
-            if (Brand.Claude) { try { switchState = Engine.ClaudeOnRefuseless(); } catch { } }
+            if (!Brand.Claude)
+            {
+                // Codex: "Restore the original Codex" while any part of agentsii is in Codex
+                bool has = false;
+                try { has = Engine.CodexHasAgentsii(); } catch { }
+                b.Content = "Restore the original Codex";
+                b.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
+                return;
+            }
+            try { switchState = Engine.ClaudeOnRefuseless(); } catch { }
             if (switchState == null) { b.Visibility = Visibility.Collapsed; return; }
             b.Content = switchState.Value ? "Claude Code: use my Claude account instead" : "Claude Code: switch back to agentsii";
             b.Visibility = Visibility.Visible;
@@ -350,6 +361,54 @@ namespace Agentsii
             });
             t.IsBackground = true;
             t.Start();
+        }
+
+        // ---------- Codex: back to the original ----------
+
+        void DoRestore()
+        {
+            if (busy) return;
+            var q = "Restore the original Codex?\n\nThis removes agentsii from Codex: its models, its settings and your saved API key. " +
+                "Codex gets back the settings it had before setup.\n\nCodex itself, Node.js, your Codex sign-in and your chats stay.";
+            if (MessageBox.Show(q, Brand.AppName, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            busy = true;
+            var b = U<Button>("BtnSwitch");
+            b.IsEnabled = false;
+            b.Content = "Restoring...";
+            U<Button>("BtnContinue").IsEnabled = false;
+            var t = new Thread(() =>
+            {
+                Engine.RestoreResult r = null;
+                string err = null;
+                try { r = Engine.RestoreCodex(); }
+                catch (Exception ex) { err = Engine.ProtectText(ex.Message); }
+                Window.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    busy = false;
+                    b.IsEnabled = true;
+                    U<Button>("BtnContinue").IsEnabled = true;
+                    RefreshSwitch();
+                    if (err != null) MessageBox.Show("Could not restore Codex: " + err, Brand.AppName, MessageBoxButton.OK, MessageBoxImage.Error);
+                    else MessageBox.Show(RestoreDoneText(r), Brand.AppName, MessageBoxButton.OK, r.Ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+                }));
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        static string RestoreDoneText(Engine.RestoreResult r)
+        {
+            if (r.Done.Count == 0 && r.Problems.Count == 0) return "Codex has no agentsii settings: it is already the original Codex.";
+            var sb = new StringBuilder();
+            sb.Append(r.Ok ? "Done. Codex is back to the original.\n" : "Codex is only partly restored. These could not be changed:\n");
+            foreach (var p in r.Problems) sb.Append("\n- " + p);
+            if (r.Problems.Count > 0) sb.Append("\n");
+            if (r.Config == "restored") sb.Append("\nYour own Codex settings from before setup are back.");
+            else if (r.Config == "cleaned") sb.Append("\nagentsii was taken out of your Codex settings. Your other settings stay.");
+            else if (r.Config == "removed") sb.Append("\nThe agentsii settings were removed, so Codex uses its normal settings.");
+            sb.Append("\n\nClose the Codex app and open it again (and any codex window in a terminal). If Codex asks you to sign in, use your ChatGPT or OpenAI account.");
+            sb.Append("\n\nCodex itself, Node.js, your Codex sign-in and your chats were not changed. To use agentsii again, run this setup with your key.");
+            return sb.ToString();
         }
 
         static string SwitchDoneText(bool toRefuseless, Engine.SwitchResult r)

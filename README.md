@@ -12,8 +12,23 @@ Connects **OpenAI Codex** (the desktop app and the CLI) to **Refuseless**. You o
 2. Paste your Refuseless API key and click **Continue**.
 3. **Choose your model.** The one you pick becomes the default. All models stay available in the Codex app.
 4. Click **Set up Codex** and keep the window open. It installs Node.js and the Codex CLI if they are missing,
-   writes the settings (overwriting any previous Codex config), saves the key and runs a real connection test.
+   writes the settings, saves the key and runs a real connection test. If you already had your own Codex settings
+   (`~/.codex/config.toml`), setup keeps a copy of them first, as `config.before-agentsii.toml`.
 5. When you see **You're all set**, close the Codex app and open it again. Your models are in the model list.
+
+**Back to the original Codex:** open `agentsii-Codex-Setup.exe` and click **Restore the original Codex** under
+Continue (the link shows while agentsii is set up). From a terminal: `agentsii-Codex-Setup.exe --restore-codex`.
+- Your own Codex settings from before setup come back exactly as they were. Versions before 2.3.0 kept no copy: then
+  the agentsii parts are taken out of `config.toml` and everything else in it stays, for example the folders you
+  trusted. If nothing else is left, the file is removed and Codex uses its normal settings.
+- The saved key (`moha.key`), the model list (`moha_models.json`), `moha-setup-result.json` and the per-model files
+  (`*.config.toml` that start with `# moha-profile`) are deleted.
+- Environment variables that older or hand-made setups used are removed: `MOHA_API_KEY`, and `OPENAI_BASE_URL`,
+  `OPENAI_API_BASE` and `OPENAI_API_KEY` when they point to this provider or hold the saved key. Variables set for all
+  users need the app to run as administrator.
+- Codex itself, Node.js, your Codex sign-in (`auth.json`) and your chats are not changed.
+- Close the Codex app and open it again. If Codex asks you to sign in, use your ChatGPT or OpenAI account.
+- To use agentsii again later, run the setup with your key.
 
 ## Claude version: agentsii-Claude-Setup.exe
 
@@ -143,7 +158,9 @@ Only do this if you downloaded the file from this repository's Releases page.
 ## What setup writes
 
 - `~/.codex/config.toml`: provider `moha`, base URL `https://api.refuseless.com/v1`, `wire_api = "responses"`,
-  `requires_openai_auth = false`, and your chosen model as `model`. Setup overwrites this file.
+  `requires_openai_auth = false`, and your chosen model as `model`. Setup overwrites this file. The Windows app
+  (2.3.0 and later) first keeps your own earlier file as `~/.codex/config.before-agentsii.toml`, for
+  **Restore the original Codex**.
 - `~/.codex/moha.key`: your key. Codex reads it through `[model_providers.moha.auth]`.
 - `~/.codex/moha_models.json`: the model catalog with every model from your account.
 - One `~/.codex/<name>.config.toml` profile per model.
