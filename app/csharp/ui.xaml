@@ -252,7 +252,7 @@
           <Border x:Name="DoneCard" Background="White" CornerRadius="18" Margin="0,26,0,0" Padding="20,6" BorderBrush="#ECECF0" BorderThickness="1">
             <StackPanel x:Name="DoneInfo"/>
           </Border>
-          <TextBlock x:Name="DoneHint" Text="To change the model later, use /model inside the Codex app. To go back to the original Codex, open this app again and click Restore the original Codex." FontSize="13" Foreground="#8E8E93" TextAlignment="Center" TextWrapping="Wrap" Margin="10,14,10,0"/>
+          <TextBlock x:Name="DoneHint" Text="To change the model later, use /model inside the Codex app. To go back to the original Codex, open this app again and click &quot;Restore the original Codex&quot;." FontSize="13" Foreground="#8E8E93" TextAlignment="Center" TextWrapping="Wrap" Margin="10,14,10,0"/>
           <Button x:Name="BtnDesktop" Content="Show the Claude Desktop file" Style="{StaticResource GhostBtn}" Margin="0,16,0,0" Visibility="Collapsed"/>
           <Button x:Name="BtnDone" Content="Done" Style="{StaticResource PrimaryBtn}" Margin="0,12,0,0"/>
           <Button x:Name="BtnRetry" Content="Try again" Style="{StaticResource LinkBtn}" HorizontalAlignment="Center" Margin="0,6,0,0" Visibility="Collapsed"/>
